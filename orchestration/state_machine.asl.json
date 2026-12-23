@@ -1,0 +1,77 @@
+{
+  "Comment": "InsightFlow daily batch: pull Wistia and ad spend side by side, then raw -> silver -> gold. Safe to start again at any time.",
+  "StartAt": "Ingest",
+  "TimeoutSeconds": 14400,
+  "States": {
+    "Ingest": {
+      "Type": "Parallel",
+      "ResultPath": "$.ingest",
+      "Next": "RawToSilver",
+      "Branches": [
+        {
+          "StartAt": "WistiaRound",
+          "States": {
+            "WistiaRound": { "Type": "Pass", "Result": { "round": 0 }, "ResultPath": "$.wistia", "Next": "PullWistia" },
+            "PullWistia": {
+              "Type": "Task",
+              "Resource": "${WistiaIngest}",
+              "Parameters": { "round.$": "$.wistia.round" },
+              "ResultPath": "$.wistia.result",
+              "Retry": [ { "ErrorEquals": [ "States.ALL" ], "IntervalSeconds": 60, "MaxAttempts": 3, "BackoffRate": 2 } ],
+              "Next": "WistiaDone"
+            },
+            "WistiaDone": {
+              "Type": "Choice",
+              "Choices": [
+                { "Variable": "$.wistia.result.done", "BooleanEquals": true, "Next": "WistiaFinished" },
+                { "Variable": "$.wistia.round", "NumericGreaterThanEquals": 10, "Next": "WistiaTooLong" }
+              ],
+              "Default": "NextRound"
+            },
+            "NextRound": {
+              "Type": "Pass",
+              "Parameters": { "round.$": "States.MathAdd($.wistia.round, 1)" },
+              "ResultPath": "$.wistia",
+              "Next": "PullWistia"
+            },
+            "WistiaTooLong": { "Type": "Fail", "Error": "WistiaBackfillTooLong", "Cause": "Not finished after 10 calls. Progress is saved: start the state machine again to continue." },
+            "WistiaFinished": { "Type": "Succeed" }
+          }
+        },
+        {
+          "StartAt": "PullSpend",
+          "States": {
+            "PullSpend": {
+              "Type": "Task",
+              "Resource": "${SpendIngest}",
+              "Retry": [ { "ErrorEquals": [ "States.ALL" ], "IntervalSeconds": 60, "MaxAttempts": 3, "BackoffRate": 2 } ],
+              "End": true
+            }
+          }
+        }
+      ]
+    },
+    "RawToSilver": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::glue:startJobRun.sync",
+      "Parameters": { "JobName": "${SilverJob}", "Arguments": { "--run_id.$": "States.Format('{}_{}', $$.Execution.StartTime, $$.Execution.Name)" } },
+      "ResultPath": null,
+      "Retry": [ { "ErrorEquals": [ "States.ALL" ], "IntervalSeconds": 120, "MaxAttempts": 2, "BackoffRate": 2 } ],
+      "Next": "SilverToGold"
+    },
+    "SilverToGold": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::glue:startJobRun.sync",
+      "Parameters": {
+        "JobName": "${GoldJob}",
+        "Arguments": {
+          "--run_id.$": "States.Format('{}_{}', $$.Execution.StartTime, $$.Execution.Name)",
+          "--process_date.$": "States.ArrayGetItem(States.StringSplit($$.Execution.StartTime, 'T'), 0)"
+        }
+      },
+      "ResultPath": null,
+      "Retry": [ { "ErrorEquals": [ "States.ALL" ], "IntervalSeconds": 120, "MaxAttempts": 2, "BackoffRate": 2 } ],
+      "End": true
+    }
+  }
+}

@@ -1,0 +1,44 @@
+# CD: after CI passes on main, ship the new code to AWS. Set up once with scripts/09_github_cicd.sh.
+# The stack must already exist (scripts/03_deploy.sh); this only updates it.
+name: Deploy
+on:
+  workflow_run:
+    workflows: [CI]
+    branches: [main]
+    types: [completed]
+  workflow_dispatch:
+concurrency: { group: deploy-aws, cancel-in-progress: false }
+permissions:
+  id-token: write
+  contents: read
+env:
+  AWS_REGION: ${{ vars.AWS_REGION }}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs: { ready: "${{ steps.c.outputs.ready }}" }
+    steps:
+      - id: c
+        env: { ROLE: "${{ secrets.AWS_DEPLOY_ROLE_ARN }}" }
+        run: |
+          if [ -n "$ROLE" ]; then echo "ready=true" >> "$GITHUB_OUTPUT"
+          else echo "ready=false" >> "$GITHUB_OUTPUT"; echo "::notice::AWS_DEPLOY_ROLE_ARN is not set yet, skipping the deploy."; fi
+  deploy:
+    needs: check
+    if: ${{ needs.check.outputs.ready == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')) }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ github.event.workflow_run.head_sha || github.sha }}" }
+      - uses: aws-actions/configure-aws-credentials@v4
+        with: { role-to-assume: "${{ secrets.AWS_DEPLOY_ROLE_ARN }}", aws-region: "${{ vars.AWS_REGION }}" }
+      - name: Update Lambdas, Glue jobs, workflow and stack (other parameters keep their values)
+        working-directory: scripts
+        run: |
+          source config.sh
+          KEY=$(bash package.sh)
+          aws cloudformation deploy --stack-name $STACK --template-file ../infra/cloudformation.yaml --capabilities CAPABILITY_IAM \
+            --no-fail-on-empty-changeset --parameter-overrides LambdaKey=$KEY
+      - name: Update the dashboard
+        working-directory: scripts
+        run: IMAGE_TAG=${GITHUB_SHA::12} bash 07_deploy_dashboard.sh

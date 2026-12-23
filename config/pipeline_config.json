@@ -1,0 +1,27 @@
+{
+  "timezone": "America/New_York",
+  "close_organization_id": "orga_rq7EW7TTwnrAshSzIQ49jJUWzDxtTQUBBrA4VoRWElD",
+  "calendly_organization_id": "8910725e-6409-44dc-ba57-ead6dd48b052",
+  "close_funnel_field": "custom.cf_am3UgCUhyM5iNDtAPL84enDjUrZx1JsyVZ9uD9TbYwG",
+  "calendly_event_type_channels": {
+    "79652b8a-1688-4d0b-ba8f-733c70856de4": "facebook_paid_ads",
+    "2b5580c2-13e9-4283-8b4d-56401cf31554": "youtube_paid_ads",
+    "70022cde-e64f-49a0-9362-a815186005dc": "tiktok_paid_ads"
+  },
+  "channel_patterns": {
+    "facebook_paid_ads": "(?i)(^|[^a-z])(fb|facebook|ig|instagram|meta)([^a-z]|$)",
+    "youtube_paid_ads": "(?i)(^|[^a-z])(yt|youtube)([^a-z]|$)",
+    "tiktok_paid_ads": "(?i)(^|[^a-z])(tt|tiktok)([^a-z]|$)"
+  },
+  "wistia": {
+    "base_url": "https://api.wistia.com/modern",
+    "api_version": "2026-11",
+    "media_ids": ["8hunphufxp", "9k4tbcdfg0"],
+    "start_date": "2026-11-01",
+    "lookback_days": 2,
+    "per_page": 100
+  },
+  "spend_base_url": "https://dea-data-bucket.s3.us-east-1.amazonaws.com/calendly_spend_data",
+  "lead_owner_base_url": "https://dea-lead-owner.s3.us-east-1.amazonaws.com",
+  "max_quarantine_pct": 5
+}
