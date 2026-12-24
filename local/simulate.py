@@ -7,8 +7,6 @@ runs anywhere. The resulting data lake is copied to local/lake/. All people here
     python local/simulate.py --live-spend    real spend files from the public course bucket
 """
 import argparse
-import hashlib
-import hmac
 import io
 import json
 import os
@@ -24,7 +22,7 @@ from datetime import date, datetime, timedelta, timezone
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "src", "lambdas"))
 os.environ.update(BUCKET="sim-lake", SECRET_ID="sim-secret", NOTIFY_TABLE="sim-notify", AWS_DEFAULT_REGION="us-east-1",
-                  AWS_ACCESS_KEY_ID="x", AWS_SECRET_ACCESS_KEY="x", ALLOW_UNSIGNED="false")
+                  AWS_ACCESS_KEY_ID="x", AWS_SECRET_ACCESS_KEY="x")
 
 import boto3  # noqa: E402
 from moto import mock_aws  # noqa: E402
@@ -42,8 +40,7 @@ CHANNELS = {  # share of traffic, chance a viewer becomes a lead, chance a lead 
     "facebook_paid_ads": (.45, .40, .42, ["fb_vsl_jan", "fb_retarget"], "FB DE ACADEMY Direct VSL", 600),
     "youtube_paid_ads": (.35, .50, .55, ["yt_vsl_long", "yt_shorts"], "YT DE ACADEMY Direct VSL", 520),
     "tiktok_paid_ads": (.20, .30, .25, ["tt_creator_a"], "TT DE ACADEMY Direct VSL", 380)}
-SECRETS = {"wistia_token": "sim", "close_signature_key": "ab" * 32, "calendly_signing_key": "sim-key",
-           "slack_webhook_url": "https://hooks.slack.test/sim"}
+SECRETS = {"wistia_token": "sim", "slack_webhook_url": "https://hooks.slack.test/sim"}
 
 
 class World:
@@ -175,17 +172,11 @@ def iso(t):
     return t.isoformat()
 
 
-# ---------------------------------------------------------------- signed deliveries, as the real services send them
-def close_request(body):
-    raw, t = json.dumps(body), str(int(time.time()))
-    sig = hmac.new(bytes.fromhex(SECRETS["close_signature_key"]), (t + raw).encode(), hashlib.sha256).hexdigest()
-    return {"path": "/crm", "headers": {"Close-Sig-Hash": sig, "Close-Sig-Timestamp": t}, "body": raw, "isBase64Encoded": False}
-
-
-def calendly_request(body):
-    raw, t = json.dumps(body), str(int(time.time()))
-    sig = hmac.new(SECRETS["calendly_signing_key"].encode(), f"{t}.{raw}".encode(), hashlib.sha256).hexdigest()
-    return {"path": "/calendly", "headers": {"Calendly-Webhook-Signature": f"t={t},v1={sig}"}, "body": raw, "isBase64Encoded": False}
+# ---------------------------------------------------------------- messages as SQS hands them to the Lambdas
+def intake_event(*bodies):
+    """Webhook posts, exactly as API Gateway queues them: the request body is the message."""
+    return {"Records": [{"messageId": f"m{i}", "attributes": {"SentTimestamp": str(int(time.time() * 1000)), "ApproximateReceiveCount": "1"},
+                         "body": b if isinstance(b, str) else json.dumps(b)} for i, b in enumerate(bodies)]}
 
 
 def sqs_event(key, tries=1):
@@ -216,9 +207,9 @@ def run(world, out, live_spend=False):
         common.http = world.http
         try:
             for body in world.crm:
-                assert webhook_receiver.handler(close_request(body), None)["statusCode"] == 200
+                assert webhook_receiver.close_handler(intake_event(body), None) == {"batchItemFailures": []}
             for body in world.calendly:
-                assert webhook_receiver.handler(calendly_request(body), None)["statusCode"] == 200
+                assert webhook_receiver.calendly_handler(intake_event(body), None) == {"batchItemFailures": []}
             for page in s3.get_paginator("list_objects_v2").paginate(Bucket=common.BUCKET, Prefix="source/crm/"):
                 for o in page.get("Contents", []):
                     tries = 1

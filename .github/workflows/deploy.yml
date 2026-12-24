@@ -1,5 +1,5 @@
 # CD: after CI passes on main, ship the new code to AWS. Set up once with scripts/09_github_cicd.sh.
-# The stack must already exist (scripts/03_deploy.sh); this only updates it.
+# It makes the stack the first time and updates it after that. Only scripts/01_setup.sh (keys) must have run before.
 name: Deploy
 on:
   workflow_run:
@@ -32,13 +32,13 @@ jobs:
         with: { ref: "${{ github.event.workflow_run.head_sha || github.sha }}" }
       - uses: aws-actions/configure-aws-credentials@v4
         with: { role-to-assume: "${{ secrets.AWS_DEPLOY_ROLE_ARN }}", aws-region: "${{ vars.AWS_REGION }}" }
-      - name: Update Lambdas, Glue jobs, workflow and stack (other parameters keep their values)
+      - run: pip install boto3
+      - name: Webhook API, queues, Lambdas, Glue jobs, workflow, Redshift and its tables
         working-directory: scripts
+        env: { ALERT_EMAIL: "${{ secrets.ALERT_EMAIL }}" }
         run: |
-          source config.sh
-          KEY=$(bash package.sh)
-          aws cloudformation deploy --stack-name $STACK --template-file ../infra/cloudformation.yaml --capabilities CAPABILITY_IAM \
-            --no-fail-on-empty-changeset --parameter-overrides LambdaKey=$KEY
+          [ -n "$ALERT_EMAIL" ] || { echo "::error::Add the repository secret ALERT_EMAIL"; exit 1; }
+          bash 03_deploy.sh
       - name: Update the dashboard
         working-directory: scripts
         run: IMAGE_TAG=${GITHUB_SHA::12} bash 07_deploy_dashboard.sh

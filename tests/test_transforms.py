@@ -17,7 +17,7 @@ def write(lake, key, *rows):
 
 
 def calendly(inv, event="invitee.created", at="2026-12-10T03:30:00Z", email="Ada@Example.com ", event_type=FB, old=None, utm="facebook", meeting=None):
-    return {"received_at": at, "signature_verified": True, "body": {"created_at": at, "event": event, "payload": {
+    return {"received_at": at, "body": {"created_at": at, "event": event, "payload": {
         "uri": f"https://x/scheduled_events/m/invitees/{inv}", "email": email, "name": "Ada", "created_at": "2026-12-10T03:30:00Z", "old_invitee": old,
         "tracking": {"utm_source": utm, "utm_campaign": "c1"},
         "scheduled_event": {"uri": f"https://x/scheduled_events/{meeting or 'm' + inv}", "name": "Call", "event_type": f"https://x/event_types/{event_type}",
@@ -126,14 +126,17 @@ def test_empty_lake_builds_empty_tables(spark, cfg, tmp_path):
     assert counts["mart_channel_daily"] == 0 and counts["dim_date"] == 0 and counts["fact_booking"] == 0
 
 
-def test_publish_creates_then_moves_the_table():
-    import boto3
-    import if_lake
-    from moto import mock_aws
-    with mock_aws():
-        glue = boto3.client("glue", region_name="us-east-1")
-        glue.create_database(DatabaseInput={"Name": "g"})
-        for run_id in ("1", "2"):
-            if_lake.publish(glue, "g", {"x": (f"s3://b/gold/x/run={run_id}", [("a", "bigint")], 5)})
-        got = glue.get_table(DatabaseName="g", Name="x")["Table"]["StorageDescriptor"]
-        assert got["Location"] == "s3://b/gold/x/run=2/" and got["Columns"][0]["Name"] == "a"
+def test_match_rate_keeps_people_who_match_nobody(built):
+    m = built["mart_match_rate"].set_index("source")
+    assert m.loc["wistia"][["people", "with_email", "matched"]].tolist() == [1, 1, 1]
+    assert m.loc["close"].pct_matched == 100
+    assert m.loc["calendly"][["people", "matched"]].tolist() == [4, 1]       # Ada, and three people only Calendly knows
+
+
+def test_paid_channel_without_bookings_keeps_its_spend(spark, cfg, tmp_path):
+    lake = str(tmp_path)
+    write(lake, "raw/calendly_events/dt=2026-12-10/x.json", calendly("x", event_type="none", utm=None))      # only an unpaid booking so far
+    write(lake, "raw/spend/a.json", {"date": "2026-12-10", "channel": "tiktok_paid_ads", "spend": 50.0, "file_date": "2026-12-10"})
+    silver, _ = t.build_silver(spark, lake, cfg)
+    (row,) = t.build_gold(spark, silver, cfg)["mart_channel_daily"].collect()
+    assert (float(row.spend), row.bookings, row.in_cpb_window) == (50.0, 0, True)

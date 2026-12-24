@@ -1,17 +1,17 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >
-  InsightFlow - whole AWS stack in one template: webhook API for Close and Calendly, 10-minute delay queue,
+  InsightFlow - whole AWS stack in one template: webhook API and intake queues for Close and Calendly, 10-minute delay queue,
   lead alerts (email + Slack), daily Wistia and ad-spend pulls, two Glue jobs, Step Functions with a daily
-  schedule, Athena warehouse, alarms, and the Streamlit dashboard on ECS Express Mode.
+  schedule, Redshift Serverless warehouse, alarms, and the Streamlit dashboard on ECS Express Mode.
 
 Parameters:
   ProjectName:       { Type: String, Default: insightflow }
   ArtifactBucket:    { Type: String, Description: Code bucket made by scripts/01_setup.sh }
   LambdaKey:         { Type: String, Description: S3 key of the Lambda zip (the name carries a hash so new code always deploys) }
   AlertEmail:        { Type: String, Description: Gets lead alerts and pipeline alerts (confirm both subscription emails) }
-  SecretArn:         { Type: String, Description: Secret made by scripts/01_setup.sh with the tokens and signing keys }
-  AllowUnsigned:     { Type: String, AllowedValues: ["true", "false"], Default: "false", Description: "true = accept webhooks while no signing key is set" }
+  SecretArn:         { Type: String, Description: Secret made by scripts/01_setup.sh with the tokens }
   LeadDelaySeconds:  { Type: Number, Default: 600, MinValue: 0, MaxValue: 900, Description: Wait for the CRM to assign an owner }
+  WarehouseRpus:     { Type: Number, Default: 4, AllowedValues: [4, 8, 16], Description: Redshift Serverless size. 4 is the smallest; it is billed only while queries run }
   ScheduleCron:      { Type: String, Default: "cron(30 7 * * ? *)", Description: "New York time. Spend lands 06:00 EST, which is 07:00 in summer" }
   DashboardImageUri: { Type: String, Default: "", Description: ECR image of the dashboard; blank on the first deploy }
 
@@ -31,7 +31,6 @@ Resources:
       LifecycleConfiguration:
         Rules:
           - { Id: old-versions, Status: Enabled, NoncurrentVersionExpiration: { NoncurrentDays: 14 } }
-          - { Id: athena-results, Status: Enabled, Prefix: athena-results/, ExpirationInDays: 7 }
       NotificationConfiguration:
         QueueConfigurations:
           - Event: "s3:ObjectCreated:*"
@@ -84,7 +83,29 @@ Resources:
     Type: AWS::SNS::Topic
     Properties: { TopicName: !Sub "${ProjectName}-new-leads", Subscription: [{ Protocol: email, Endpoint: !Ref AlertEmail }] }
 
-  ReceiverRole:
+  CloseIntake:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${ProjectName}-close-intake"
+      VisibilityTimeout: 180            # 6x the Lambda timeout
+      MessageRetentionPeriod: 345600
+      SqsManagedSseEnabled: true
+      RedrivePolicy: { deadLetterTargetArn: !GetAtt CloseIntakeDeadLetters.Arn, maxReceiveCount: 5 }
+  CloseIntakeDeadLetters:
+    Type: AWS::SQS::Queue
+    Properties: { QueueName: !Sub "${ProjectName}-close-intake-dead-letters", MessageRetentionPeriod: 1209600, SqsManagedSseEnabled: true }
+  CalendlyIntake:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${ProjectName}-calendly-intake"
+      VisibilityTimeout: 180
+      MessageRetentionPeriod: 345600
+      SqsManagedSseEnabled: true
+      RedrivePolicy: { deadLetterTargetArn: !GetAtt CalendlyIntakeDeadLetters.Arn, maxReceiveCount: 5 }
+  CalendlyIntakeDeadLetters:
+    Type: AWS::SQS::Queue
+    Properties: { QueueName: !Sub "${ProjectName}-calendly-intake-dead-letters", MessageRetentionPeriod: 1209600, SqsManagedSseEnabled: true }
+  CloseReceiverRole:
     Type: AWS::IAM::Role
     Properties:
       AssumeRolePolicyDocument:
@@ -96,19 +117,50 @@ Resources:
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
-              - { Effect: Allow, Action: "s3:PutObject", Resource: [!Sub "${Lake.Arn}/raw/crm_events/*", !Sub "${Lake.Arn}/raw/calendly_events/*", !Sub "${Lake.Arn}/source/crm/*"] }
-              - { Effect: Allow, Action: "secretsmanager:GetSecretValue", Resource: !Ref SecretArn }
-  Receiver:
+              - { Effect: Allow, Action: "s3:PutObject", Resource: [!Sub "${Lake.Arn}/raw/crm_events/*", !Sub "${Lake.Arn}/source/crm/*", !Sub "${Lake.Arn}/raw/rejected/close/*"] }
+              - { Effect: Allow, Action: ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"], Resource: !GetAtt CloseIntake.Arn }
+  CalendlyReceiverRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{ Effect: Allow, Principal: { Service: lambda.amazonaws.com }, Action: "sts:AssumeRole" }]
+      ManagedPolicyArns: ["arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]
+      Policies:
+        - PolicyName: receive
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - { Effect: Allow, Action: "s3:PutObject", Resource: [!Sub "${Lake.Arn}/raw/calendly_events/*", !Sub "${Lake.Arn}/raw/rejected/calendly/*"] }
+              - { Effect: Allow, Action: ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"], Resource: !GetAtt CalendlyIntake.Arn }
+  CloseReceiver:
     Type: AWS::Lambda::Function
     Properties:
-      FunctionName: !Sub "${ProjectName}-webhook-receiver"
+      FunctionName: !Sub "${ProjectName}-close-receiver"
       Runtime: python3.13
-      Handler: webhook_receiver.handler
-      Role: !GetAtt ReceiverRole.Arn
+      Handler: webhook_receiver.close_handler
+      Role: !GetAtt CloseReceiverRole.Arn
       Code: { S3Bucket: !Ref ArtifactBucket, S3Key: !Ref LambdaKey }
-      Timeout: 12                       # both senders give up after 15 seconds
+      Timeout: 30
       MemorySize: 512
-      Environment: { Variables: { BUCKET: !Ref Lake, SECRET_ID: !Ref SecretArn, ALLOW_UNSIGNED: !Ref AllowUnsigned } }
+      Environment: { Variables: { BUCKET: !Ref Lake } }
+  CalendlyReceiver:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${ProjectName}-calendly-receiver"
+      Runtime: python3.13
+      Handler: webhook_receiver.calendly_handler
+      Role: !GetAtt CalendlyReceiverRole.Arn
+      Code: { S3Bucket: !Ref ArtifactBucket, S3Key: !Ref LambdaKey }
+      Timeout: 30
+      MemorySize: 512
+      Environment: { Variables: { BUCKET: !Ref Lake } }
+  CloseReceiverTrigger:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties: { EventSourceArn: !GetAtt CloseIntake.Arn, FunctionName: !Ref CloseReceiver, BatchSize: 10, FunctionResponseTypes: [ReportBatchItemFailures] }
+  CalendlyReceiverTrigger:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties: { EventSourceArn: !GetAtt CalendlyIntake.Arn, FunctionName: !Ref CalendlyReceiver, BatchSize: 10, FunctionResponseTypes: [ReportBatchItemFailures] }
 
   EnricherRole:
     Type: AWS::IAM::Role
@@ -159,22 +211,41 @@ Resources:
       StageName: $default
       AutoDeploy: true
       DefaultRouteSettings: { ThrottlingBurstLimit: 100, ThrottlingRateLimit: 50 }
-  ApiIntegration:
+  ApiQueueRole:                         # API Gateway writes to the queue itself and answers 200 only when the message is stored
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{ Effect: Allow, Principal: { Service: apigateway.amazonaws.com }, Action: "sts:AssumeRole" }]
+      Policies:
+        - PolicyName: enqueue
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement: [{ Effect: Allow, Action: "sqs:SendMessage", Resource: [!GetAtt CloseIntake.Arn, !GetAtt CalendlyIntake.Arn] }]
+  CloseIntegration:
     Type: AWS::ApiGatewayV2::Integration
-    Properties: { ApiId: !Ref Api, IntegrationType: AWS_PROXY, IntegrationUri: !GetAtt Receiver.Arn, PayloadFormatVersion: "2.0" }
+    Properties:
+      ApiId: !Ref Api
+      IntegrationType: AWS_PROXY
+      IntegrationSubtype: SQS-SendMessage
+      PayloadFormatVersion: "1.0"
+      CredentialsArn: !GetAtt ApiQueueRole.Arn
+      RequestParameters: { QueueUrl: !Ref CloseIntake, MessageBody: $request.body }
+  CalendlyIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref Api
+      IntegrationType: AWS_PROXY
+      IntegrationSubtype: SQS-SendMessage
+      PayloadFormatVersion: "1.0"
+      CredentialsArn: !GetAtt ApiQueueRole.Arn
+      RequestParameters: { QueueUrl: !Ref CalendlyIntake, MessageBody: $request.body }
   CrmRoute:
     Type: AWS::ApiGatewayV2::Route
-    Properties: { ApiId: !Ref Api, RouteKey: POST /crm, Target: !Sub "integrations/${ApiIntegration}" }
+    Properties: { ApiId: !Ref Api, RouteKey: POST /crm, Target: !Sub "integrations/${CloseIntegration}" }
   CalendlyRoute:
     Type: AWS::ApiGatewayV2::Route
-    Properties: { ApiId: !Ref Api, RouteKey: POST /calendly, Target: !Sub "integrations/${ApiIntegration}" }
-  ApiPermission:
-    Type: AWS::Lambda::Permission
-    Properties:
-      Action: lambda:InvokeFunction
-      FunctionName: !Ref Receiver
-      Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/*"
+    Properties: { ApiId: !Ref Api, RouteKey: POST /calendly, Target: !Sub "integrations/${CalendlyIntegration}" }
 
   # ---------------------------------------------------------------- batch ingestion
   BatchIngestRole:
@@ -217,8 +288,39 @@ Resources:
       Environment: { Variables: { BUCKET: !Ref Lake, SECRET_ID: !Ref SecretArn } }
 
   # ---------------------------------------------------------------- transformation + warehouse
-  SilverDb: { Type: AWS::Glue::Database, Properties: { CatalogId: !Ref AWS::AccountId, DatabaseInput: { Name: !Sub "${ProjectName}_silver" } } }
-  GoldDb: { Type: AWS::Glue::Database, Properties: { CatalogId: !Ref AWS::AccountId, DatabaseInput: { Name: !Sub "${ProjectName}_gold" } } }
+  WarehouseLoadRole:                    # Redshift itself uses this role to read the gold files during COPY
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{ Effect: Allow, Principal: { Service: [redshift.amazonaws.com, redshift-serverless.amazonaws.com] }, Action: "sts:AssumeRole" }]
+      Policies:
+        - PolicyName: read-gold-files
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - { Effect: Allow, Action: "s3:GetObject", Resource: !Sub "${Lake.Arn}/gold/*" }
+              - { Effect: Allow, Action: "s3:ListBucket", Resource: !GetAtt Lake.Arn }
+  WarehouseSecret:                      # made by AWS, never typed or shown; used by the load job and the table script
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub "${ProjectName}/warehouse"
+      GenerateSecretString: { SecretStringTemplate: '{"username": "warehouse_admin"}', GenerateStringKey: password, PasswordLength: 40, ExcludePunctuation: true }
+  Namespace:
+    Type: AWS::RedshiftServerless::Namespace
+    Properties:
+      NamespaceName: !Ref ProjectName
+      DbName: insightflow
+      AdminUsername: !Sub "{{resolve:secretsmanager:${WarehouseSecret}:SecretString:username}}"
+      AdminUserPassword: !Sub "{{resolve:secretsmanager:${WarehouseSecret}:SecretString:password}}"
+      IamRoles: [!GetAtt WarehouseLoadRole.Arn]
+  Warehouse:                            # default VPC, no public address: everything talks to it through the Data API
+    Type: AWS::RedshiftServerless::Workgroup
+    Properties:
+      WorkgroupName: !Ref ProjectName
+      NamespaceName: !Ref Namespace
+      BaseCapacity: !Ref WarehouseRpus
+      PubliclyAccessible: false
   GlueRole:
     Type: AWS::IAM::Role
     Properties:
@@ -234,6 +336,9 @@ Resources:
               - { Effect: Allow, Action: ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"], Resource: !Sub "${Lake.Arn}/*" }
               - { Effect: Allow, Action: "s3:GetObject", Resource: !Sub "arn:aws:s3:::${ArtifactBucket}/*" }
               - { Effect: Allow, Action: "s3:ListBucket", Resource: [!GetAtt Lake.Arn, !Sub "arn:aws:s3:::${ArtifactBucket}"] }
+              - { Effect: Allow, Action: "redshift-data:BatchExecuteStatement", Resource: !GetAtt Warehouse.Workgroup.WorkgroupArn }
+              - { Effect: Allow, Action: "redshift-data:DescribeStatement", Resource: "*" }     # only shows this role's own statements
+              - { Effect: Allow, Action: "secretsmanager:GetSecretValue", Resource: !Ref WarehouseSecret }
   SilverJob:
     Type: AWS::Glue::Job
     Properties:
@@ -249,7 +354,6 @@ Resources:
         "--bucket": !Ref Lake
         "--artifact_bucket": !Ref ArtifactBucket
         "--config_key": config/pipeline_config.json
-        "--database": !Ref SilverDb
         "--extra-py-files": !Sub "s3://${ArtifactBucket}/glue/if_transforms.py,s3://${ArtifactBucket}/glue/if_lake.py"
         "--enable-metrics": "true"
   GoldJob:
@@ -267,18 +371,12 @@ Resources:
         "--bucket": !Ref Lake
         "--artifact_bucket": !Ref ArtifactBucket
         "--config_key": config/pipeline_config.json
-        "--database": !Ref GoldDb
+        "--workgroup": !Ref Warehouse
+        "--warehouse_db": insightflow
+        "--warehouse_secret": !Ref WarehouseSecret
+        "--load_role": !GetAtt WarehouseLoadRole.Arn
         "--extra-py-files": !Sub "s3://${ArtifactBucket}/glue/if_transforms.py,s3://${ArtifactBucket}/glue/if_lake.py"
         "--enable-metrics": "true"
-  Workgroup:
-    Type: AWS::Athena::WorkGroup
-    Properties:
-      Name: !Ref ProjectName
-      RecursiveDeleteOption: true
-      WorkGroupConfiguration:
-        EnforceWorkGroupConfiguration: true
-        BytesScannedCutoffPerQuery: 10737418240
-        ResultConfiguration: { OutputLocation: !Sub "s3://${Lake}/athena-results/" }
 
   # ---------------------------------------------------------------- orchestration
   OpsTopic:
@@ -356,10 +454,10 @@ Resources:
       ComparisonOperator: LessThanThreshold
       TreatMissingData: breaching
       AlarmActions: [!Ref OpsTopic]
-  DeadLetterAlarm:
+  LeadDeadLetterAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
-      AlarmDescription: A lead could not be enriched or alerted after 8 tries. Fix the cause, then redrive the dead-letter queue.
+      AlarmDescription: A lead could not be enriched or alerted after 8 tries. Fix the cause, then replay with scripts/replay_dead_letters.sh.
       Namespace: AWS/SQS
       MetricName: ApproximateNumberOfMessagesVisible
       Dimensions: [{ Name: QueueName, Value: !GetAtt LeadDeadLetters.QueueName }]
@@ -370,31 +468,45 @@ Resources:
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref OpsTopic]
-  ReceiverAlarm:
+  CloseDeadLetterAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
-      AlarmDescription: The webhook receiver is failing. Close and Calendly keep retrying for a limited time (72 h and 24 h).
-      Namespace: AWS/Lambda
-      MetricName: Errors
-      Dimensions: [{ Name: FunctionName, Value: !Ref Receiver }]
-      Statistic: Sum
+      AlarmDescription: A Close event could not be saved to S3 after 5 tries. It is kept for 14 days. Fix the cause, then replay with scripts/replay_dead_letters.sh.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions: [{ Name: QueueName, Value: !GetAtt CloseIntakeDeadLetters.QueueName }]
+      Statistic: Maximum
       Period: 300
       EvaluationPeriods: 1
       Threshold: 0
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref OpsTopic]
-  RejectedAlarm:
+  CalendlyDeadLetterAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
-      AlarmDescription: Webhooks are being refused (4xx). Usually a missing or wrong signing key.
+      AlarmDescription: A booking could not be saved to S3 after 5 tries. It is kept for 14 days. Fix the cause, then replay with scripts/replay_dead_letters.sh.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions: [{ Name: QueueName, Value: !GetAtt CalendlyIntakeDeadLetters.QueueName }]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref OpsTopic]
+  WebhookErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: API Gateway could not put webhooks on a queue. Close and Calendly keep retrying for a limited time (72 h and 24 h).
       Namespace: AWS/ApiGateway
-      MetricName: 4xx
+      MetricName: 5xx
       Dimensions: [{ Name: ApiId, Value: !Ref Api }]
       Statistic: Sum
       Period: 300
       EvaluationPeriods: 1
-      Threshold: 10
+      Threshold: 0
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref OpsTopic]
@@ -412,11 +524,8 @@ Resources:
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
-              - { Effect: Allow, Action: ["athena:StartQueryExecution", "athena:GetQueryExecution", "athena:GetQueryResults"], Resource: !Sub "arn:aws:athena:${AWS::Region}:${AWS::AccountId}:workgroup/${Workgroup}" }
-              - { Effect: Allow, Action: ["glue:GetTable", "glue:GetTables", "glue:GetDatabase", "glue:GetPartitions"], Resource: [!Sub "arn:aws:glue:${AWS::Region}:${AWS::AccountId}:catalog", !Sub "arn:aws:glue:${AWS::Region}:${AWS::AccountId}:database/${GoldDb}", !Sub "arn:aws:glue:${AWS::Region}:${AWS::AccountId}:table/${GoldDb}/*"] }
-              - { Effect: Allow, Action: "s3:GetObject", Resource: [!Sub "${Lake.Arn}/gold/*", !Sub "${Lake.Arn}/athena-results/*"] }
-              - { Effect: Allow, Action: "s3:PutObject", Resource: !Sub "${Lake.Arn}/athena-results/*" }
-              - { Effect: Allow, Action: ["s3:ListBucket", "s3:GetBucketLocation"], Resource: !GetAtt Lake.Arn }
+              - { Effect: Allow, Action: ["redshift-data:ExecuteStatement", "redshift-serverless:GetCredentials"], Resource: !GetAtt Warehouse.Workgroup.WorkgroupArn }
+              - { Effect: Allow, Action: ["redshift-data:DescribeStatement", "redshift-data:GetStatementResult"], Resource: "*" }
   DashboardExecutionRole:
     Type: AWS::IAM::Role
     Condition: HasDashboard
@@ -451,9 +560,9 @@ Resources:
         Image: !Ref DashboardImageUri
         ContainerPort: 8501
         Environment:
-          - { Name: DATA_SOURCE, Value: athena }
-          - { Name: ATHENA_WORKGROUP, Value: !Ref Workgroup }
-          - { Name: GOLD_DATABASE, Value: !Ref GoldDb }
+          - { Name: DATA_SOURCE, Value: redshift }
+          - { Name: WAREHOUSE_WORKGROUP, Value: !Ref Warehouse }
+          - { Name: WAREHOUSE_DB, Value: insightflow }
           - { Name: AWS_REGION, Value: !Ref AWS::Region }
         Secrets:
           - { Name: DASHBOARD_PASSWORD, ValueFrom: !Sub "${SecretArn}:dashboard_password::" }
@@ -463,5 +572,8 @@ Outputs:
   CalendlyWebhookUrl: { Value: !Sub "${Api.ApiEndpoint}/calendly", Description: Send this to the SMEs for the Calendly webhook }
   LakeBucket:         { Value: !Ref Lake }
   StateMachineArn:    { Value: !Ref Pipeline }
-  DeadLetterQueue:    { Value: !Ref LeadDeadLetters }
+  LeadDeadLetters:     { Value: !Ref LeadDeadLetters }
+  CloseDeadLetters:    { Value: !Ref CloseIntakeDeadLetters }
+  CalendlyDeadLetters: { Value: !Ref CalendlyIntakeDeadLetters }
+  WarehouseSecretArn: { Value: !Ref WarehouseSecret }
   DashboardUrl:       { Condition: HasDashboard, Value: !GetAtt Dashboard.Endpoint }

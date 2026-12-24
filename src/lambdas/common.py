@@ -39,7 +39,7 @@ def config():
 
 
 def secrets():
-    """Keys: wistia_token, close_signature_key, calendly_signing_key, slack_webhook_url (blank = not set)."""
+    """Keys: wistia_token, slack_webhook_url, dashboard_password (blank = not set)."""
     if time.time() - _secret["at"] > SECRET_TTL_SECONDS:
         raw = client("secretsmanager").get_secret_value(SecretId=SECRET_ID)["SecretString"]
         _secret.update(at=time.time(), value=json.loads(raw))
@@ -47,7 +47,7 @@ def secrets():
 
 
 def put_json(key, obj):
-    """One compact JSON object per line, so Spark and Athena read it without multi-line mode."""
+    """One compact JSON object per line, so Spark reads it without multi-line mode."""
     put_text(key, json.dumps(obj, separators=(",", ":"), ensure_ascii=False) + "\n")
 
 

@@ -6,7 +6,7 @@ export AWS_PAGER=""
 export ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
 export ART=${PROJECT}-artifacts-${ACCOUNT}        # code and config (made by 01)
 export LAKE=${PROJECT}-lake-${ACCOUNT}            # raw / source / target / silver / gold (made by the stack)
-export SECRET=${PROJECT}/keys                     # tokens and signing keys (made by 01)
+export SECRET=${PROJECT}/keys                     # tokens and the dashboard password (made by 01)
 export STACK=$PROJECT
 export SM_ARN=arn:aws:states:${AWS_REGION}:${ACCOUNT}:stateMachine:${PROJECT}-daily
 

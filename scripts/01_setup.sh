@@ -12,14 +12,12 @@ aws s3api put-public-access-block --bucket "$ART" --public-access-block-configur
 echo "== keys (Enter = keep the current value, or leave empty)"
 ask() { read -rsp "  $1: " REPLY; echo; export "$2=$REPLY"; }
 ask "Wistia API token (from the project brief)" K_wistia_token
-ask "Close webhook signature_key (from the SMEs, after they create the webhook)" K_close_signature_key
-ask "Calendly webhook signing_key (from the SMEs)" K_calendly_signing_key
 ask "Slack incoming webhook URL (optional; e-mail alerts work without it)" K_slack_webhook_url
 ask "Dashboard password (your choice)" K_dashboard_password
 python3 - <<'P'
 import json, os, boto3
 sm, name = boto3.client("secretsmanager"), os.environ["SECRET"]
-keys = ["wistia_token", "close_signature_key", "calendly_signing_key", "slack_webhook_url", "dashboard_password"]
+keys = ["wistia_token", "slack_webhook_url", "dashboard_password"]
 try:
     old = json.loads(sm.get_secret_value(SecretId=name)["SecretString"])
 except sm.exceptions.ResourceNotFoundException:

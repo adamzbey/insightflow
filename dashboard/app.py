@@ -1,7 +1,7 @@
 """InsightFlow dashboard (Streamlit): ad spend, video views, CRM leads and booked calls in one place.
 
 Local (tables from local/run_local.py):   DATA_SOURCE=local streamlit run dashboard/app.py
-AWS (gold tables through Athena):         DATA_SOURCE=athena ATHENA_WORKGROUP=insightflow GOLD_DATABASE=insightflow_gold ...
+AWS (gold tables in Redshift Serverless): DATA_SOURCE=redshift WAREHOUSE_WORKGROUP=insightflow WAREHOUSE_DB=insightflow ...
 """
 import hmac
 import os
@@ -42,22 +42,21 @@ sign_in()
 
 
 # ------------------------------------------------------------------ data access
-def athena(sql):
-    import boto3
-    a, s3 = boto3.client("athena"), boto3.client("s3")
-    q = a.start_query_execution(QueryString=sql, WorkGroup=os.environ["ATHENA_WORKGROUP"],
-                                QueryExecutionContext={"Database": os.environ["GOLD_DATABASE"]})["QueryExecutionId"]
-    while (x := a.get_query_execution(QueryExecutionId=q)["QueryExecution"])["Status"]["State"] in ("QUEUED", "RUNNING"):
-        time.sleep(0.4)
-    if x["Status"]["State"] != "SUCCEEDED":
-        raise RuntimeError(x["Status"].get("StateChangeReason"))
-    bucket, key = x["ResultConfiguration"]["OutputLocation"].removeprefix("s3://").split("/", 1)
-    return pd.read_csv(s3.get_object(Bucket=bucket, Key=key)["Body"])
+def redshift(sql):
+    import warehouse
+    columns, rows = warehouse.query(sql, os.environ["WAREHOUSE_WORKGROUP"], os.environ["WAREHOUSE_DB"])
+    df = pd.DataFrame(rows, columns=[c for c, _ in columns])
+    for c, kind in columns:
+        if kind in ("numeric", "float8", "int4", "int8"):      # an empty or all-empty column would arrive as text
+            df[c] = pd.to_numeric(df[c])
+        elif kind == "bool":
+            df[c] = df[c].astype(bool)
+    return df
 
 
 @st.cache_data(ttl=900, show_spinner="Loading data...")
 def load(table, dates=()):
-    df = pd.read_parquet(os.path.join(GOLD, table)) if SRC == "local" else athena(f"SELECT * FROM {table}")
+    df = pd.read_parquet(os.path.join(GOLD, table)) if SRC == "local" else redshift(f"SELECT * FROM gold.{table}")
     for c in dates:
         df[c] = pd.to_datetime(df[c], format="ISO8601" if SRC != "local" else None)
     if "channel" in df:
@@ -106,7 +105,7 @@ if st.sidebar.button("Refresh data"):
 
 d = day[day.date.between(d0, d1) & day.channel.isin(channels)]
 b = bookings[bookings.is_campaign & ~bookings.is_reschedule & bookings.booking_date.between(d0, d1) & bookings.channel.isin(channels)]
-costed = d[d.in_cpb_window]
+costed = d if window.empty else d[d.in_cpb_window]        # no booking yet: show the spend, and "n/a" for its cost
 cost = costed.groupby("channel", as_index=False).agg(spend=("spend", "sum"), bookings=("bookings", "sum"), leads=("leads", "sum"))
 cost["cpb"] = (cost.spend / cost.bookings).where(cost.bookings > 0)
 TOTAL_CPB = cost.spend.sum() / cost.bookings.sum() if cost.bookings.sum() else float("nan")
@@ -262,6 +261,11 @@ elif page == "Leads and journey":
     o = o.rename(columns={"leads": "Leads", "booked": "Booked"}).melt("lead_owner", var_name="what", value_name="count")
     show(px.bar(o, x="lead_owner", y="count", color="what", barmode="group", text_auto=True, title="Leads and bookings per owner",
                 labels={"lead_owner": "", "count": ""}, color_discrete_sequence=["#257de0", "#f47230"]), right)
+    st.subheader("How well the three systems match")
+    r = load("mart_match_rate").sort_values("source")
+    r = r.assign(source=r.source.map({"wistia": "Wistia viewers", "close": "Close leads", "calendly": "Calendly invitees"}), pct_matched=r.pct_matched.map("{:.1f}%".format))
+    table(r, source="System", people="People", with_email="Known by email", matched="Also in another system", pct_matched="Match rate")
+    st.caption("All dates and channels. Many video viewers are anonymous, so they cannot be matched. They still count in the channel and day numbers.")
     st.subheader("Latest leads")
     recent = lead.sort_values("lead_created_at", ascending=False).head(50)
     recent = recent.assign(best_percent_viewed=(recent.best_percent_viewed * 100).round(), booked=recent.first_booked_at.notna())
@@ -276,7 +280,7 @@ else:
     while streak < len(days) and (days[0] - days[streak]).days == streak:
         streak += 1
     t = st.columns(3)
-    t[0].metric("Days in a row with a successful run", streak)
+    t[0].metric("Days in a row with a successful run", streak, help="The project asks for 3")
     t[1].metric("Rows set aside in the last run", f"{r.quarantined.iloc[0]:,}")
     t[2].metric("Bookings loaded", f"{r.bookings.iloc[0]:,}")
     newest = pd.to_datetime(r.newest_spend_date.iloc[0], errors="coerce")

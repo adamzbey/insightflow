@@ -67,7 +67,7 @@ def split_bad(df: DataFrame, table: str, rules: dict):
 CRM = """event_id string, action string, event_at string, lead_id string, display_name string, status_label string,
  date_created string, created_by_name string, funnel string, lead_email string, lead_owner string,
  owner_status string, enriched_at string"""
-CALENDLY = """received_at string, signature_verified boolean, body struct<
+CALENDLY = """received_at string, body struct<
  created_at:string, event:string, payload:struct<
   uri:string, email:string, name:string, created_at:string, status:string, rescheduled:boolean, old_invitee:string, timezone:string,
   cancellation:struct<canceled_by:string,reason:string,canceler_type:string>,
@@ -121,7 +121,7 @@ def build_silver(spark, lake: str, cfg: dict):
     # "canceled" is final for an invitee, so it wins even when it arrives before "created"
     cal = latest(cal, ["booking_id"], F.desc("is_canceled"), F.desc("event_at"))
     out["calendly_booking"] = cal.drop("hosts")
-    out["calendly_meeting_host"] = cal.select("meeting_id", "meeting_start", "is_canceled", F.explode("hosts").alias("h")) \
+    out["calendly_meeting_host"] = cal.select("meeting_id", "meeting_start", "is_canceled", F.explode("hosts").alias("h")).filter("h.user is not null") \
         .groupBy("meeting_id", last_part("h.user").alias("employee_id")) \
         .agg(F.first("h.user_name").alias("employee_name"), F.max("meeting_start").alias("meeting_start"),
              F.min("is_canceled").alias("is_canceled"))      # a group meeting stands while anyone still attends
@@ -249,14 +249,16 @@ def build_gold(spark, s: dict, cfg: dict) -> dict:
     paid = g["fact_booking"].filter("is_campaign and not is_reschedule")
     days = paid.groupBy(F.col("booking_date").alias("date"), "channel").agg(
         F.count("*").alias("bookings"), F.sum(F.col("is_canceled").cast("int")).alias("canceled"))
-    leads = g["dim_lead"].groupBy(F.col("created_date").alias("date"), "channel").agg(F.count("*").alias("leads"))
+    leads = g["dim_lead"].filter("created_date is not null").groupBy(F.col("created_date").alias("date"), "channel").agg(F.count("*").alias("leads"))
     views = g["fact_media_engagement"].groupBy(F.col("view_date").alias("date"), "channel").agg(
         F.count("*").alias("video_sessions"), F.countDistinct("visitor_key").alias("video_viewers"))
     spend = s["marketing_spend"].withColumnRenamed("spend_date", "date")
     zero = ["bookings", "canceled", "leads", "video_sessions", "video_viewers"]
     # Spend files reach back before the webhook existed, and today's bookings have no spend yet. Cost per booking
     # is only fair on days that have both, so those days are flagged.
-    limits = days.agg(F.min("date").alias("lo")).crossJoin(spend.agg(F.max("date").alias("hi")))
+    # The first booking of any kind shows when the webhook went live: a paid channel with no bookings since then has
+    # spend and zero bookings, and its cost per booking is shown as "n/a".
+    limits = g["fact_booking"].agg(F.min("booking_date").alias("lo")).crossJoin(spend.agg(F.max("date").alias("hi")))
     g["mart_channel_daily"] = spend.join(days, ["date", "channel"], "full").join(leads, ["date", "channel"], "full") \
         .join(views, ["date", "channel"], "full").fillna(0, zero).crossJoin(F.broadcast(limits)).withColumn(
         "in_cpb_window", F.coalesce(F.col("date").between(F.col("lo"), F.col("hi")), F.lit(False))) \
@@ -289,4 +291,14 @@ def build_gold(spark, s: dict, cfg: dict) -> dict:
         "lead_created_at", "first_booked_at", F.coalesce("bookings", F.lit(0)).alias("bookings"),
         F.coalesce("all_canceled", F.lit(False)).alias("all_canceled"),
         F.round((F.col("first_booked_at").cast("long") - F.col("lead_created_at").cast("long")) / 3600, 2).alias("hours_lead_to_booking"))
+
+    # How many people each system shares with another one. Viewers without an e-mail count as people, never as a match.
+    ids = s["wistia_visitor"].select(F.lit("wistia").alias("source"), F.col("visitor_key").alias("person"), "email") \
+        .unionByName(lead.select(F.lit("close").alias("source"), F.col("lead_id").alias("person"), "email")) \
+        .unionByName(b.select(F.lit("calendly").alias("source"), F.coalesce("email", "booking_id").alias("person"), "email").distinct())
+    shared = ids.filter("email is not null").groupBy("email").agg((F.countDistinct("source") > 1).alias("in_others"))
+    g["mart_match_rate"] = ids.join(shared, "email", "left").groupBy("source").agg(
+        F.count("*").alias("people"), F.count("email").alias("with_email"),
+        F.sum(F.coalesce("in_others", F.lit(False)).cast("int")).alias("matched")) \
+        .withColumn("pct_matched", F.round(100 * F.col("matched") / F.col("people"), 1))
     return g

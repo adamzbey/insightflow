@@ -1,7 +1,7 @@
 pyspark==3.5.4
 setuptools
 pytest>=8
-moto[s3,sqs,dynamodb,sns,secretsmanager,glue]>=5
+moto[s3,sqs,dynamodb,sns,secretsmanager]>=5
 duckdb>=1
 ruff>=0.5
 cfn-lint>=1

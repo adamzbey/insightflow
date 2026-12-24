@@ -5,18 +5,20 @@ One place to see what ad spend turns into: video views, CRM leads and booked cal
 for each new lead that already names its owner.
 
 ## 2. Architecture
-> 2026-12-24: DEA's current requirements (review tool, version 7) need a Redshift or Synapse warehouse, a 3-day run and no
-> signature check. The diagram shows that design. The draft code does not match it yet: it still uses Athena and has no intake queue in front of the webhook Lambda.
+> Approved on 24 December 2026 (section 10). DEA's requirements in the design review tool (version 7) replace parts of the brief:
+> a Redshift or Synapse warehouse, a 3-day run instead of 7, and no webhook signing keys.
 
 ![architecture](images/architecture.png)
 
-**Real time.** Close and Calendly post to API Gateway. A Lambda checks the signature, stores the event in S3 and answers.
-For a lead it also writes `source/crm/crm_event_{lead_id}.json`. That file sends a message to an SQS queue that holds it for
-10 minutes, so the CRM has time to assign an owner. A second Lambda then reads the owner file, merges on `lead_id`, writes
+**Real time.** Close and Calendly each have their own API Gateway route, SQS intake queue and receiver Lambda. API Gateway puts the
+event on the queue before it answers, so an event is safe before any code runs. The receiver stores it in S3. For a lead it also
+writes `source/crm/crm_event_{lead_id}.json`. That file sends a message to a second SQS queue that holds it for 10 minutes, so
+the CRM has time to assign an owner. The enricher Lambda then reads the owner file, merges on `lead_id`, writes
 `target/crm/{lead_id}.json` and alerts Slack and/or e-mail. The queue lets many leads run side by side.
 
 **Daily batch, 07:30 New York time.** Step Functions pulls Wistia and ad spend, then runs two Glue jobs: raw to silver
-(clean, check, remove repeats) and silver to gold (star schema and dashboard tables). Athena serves gold to Streamlit.
+(clean, check, remove repeats) and silver to gold (star schema and dashboard tables). The second job loads gold into
+Redshift Serverless in one transaction, and Streamlit reads it from there.
 The brief says spend lands at 06:00 EST, which is 07:00 on New York clocks in summer; 07:30 is after both.
 
 ## 3. Reliable, idempotent, recoverable
@@ -24,7 +26,9 @@ The brief says spend lands at 06:00 EST, which is 07:00 on New York clocks in su
 | What can go wrong | What happens |
 |---|---|
 | A webhook is delivered twice | The S3 key comes from the event id, so it overwrites itself |
-| S3 or Lambda is down when a webhook arrives | The caller gets an error and retries (Close up to 72 h, Calendly up to 24 h) |
+| S3 or Lambda is down when a webhook arrives | The event is already on its queue. After 5 tries it waits up to 14 days in that source's dead-letter queue, an alarm e-mails us, and `replay_dead_letters.sh` puts it back |
+| API Gateway or SQS is down | The caller gets an error and retries (Close up to 72 h, Calendly up to 24 h) |
+| An event is not valid | It is kept in `raw/rejected/` with the reason. Retrying would not help |
 | The owner is not assigned after 10 minutes | Three more tries, 6 minutes apart. Then the alert goes out as "Not assigned yet" |
 | The same lead message is processed twice | DynamoDB lets only one worker claim each alert, so the team gets one |
 | Slack is down | The claim is released and the message is retried; after 8 tries it goes to the dead-letter queue and raises an alarm |
@@ -32,9 +36,9 @@ The brief says spend lands at 06:00 EST, which is 07:00 on New York clocks in su
 | The Wistia backfill is too long for one Lambda call | Progress is saved per day; Step Functions calls again until it is finished |
 | The daily run never starts | An alarm fires when there was no successful run for 27 hours |
 | The spend file is late | The run continues, the next one picks the file up, and the Pipeline health page warns after 2 days |
-| A daily run fails | Each step retries. If it still fails, an e-mail goes out and yesterday's tables stay in place |
+| A daily run fails | Each step retries. If it still fails, an e-mail goes out and yesterday's tables stay in place. All tables load into Redshift in one transaction, so the dashboard never shows half a load |
 | Someone starts the run again | Silver and gold are rebuilt from raw every time, so nothing is double-counted |
-| Bad rows | Set aside in `dq_quarantine` with a reason. Over 5% bad rows stops the run before anything is published |
+| Bad rows | Set aside in `dq_quarantine` with a reason. Over 5% bad rows stops the run before anything is loaded |
 
 ## 4. Data model
 ![data model](images/data_model.png)
@@ -56,6 +60,8 @@ step is to compact the small webhook files by month; the tables stay the same.
 | A reschedule is not a new booking; a cancellation still counts as a booking and is shown | The ad already paid for that call once |
 | Cost per booking uses only days that have both spend and bookings | Spend files reach back before the webhook existed. Counting those days would inflate the cost |
 | Cost is shown per channel, not per UTM campaign | Spend is delivered per channel. Splitting it over campaigns would be a guess |
+| With no bookings yet, cost per booking shows "n/a" and spend is still shown | Zero would read as free, and dividing by zero has no answer |
+| People are joined on e-mail, and the match rate is reported per source | Most video viewers are anonymous. The channel and day view counts everyone; the person view only those with an e-mail |
 | Meeting load covers all Calendly meetings, not only campaigns | The aim is to spot overload, and all meetings count for that |
 | Days and hours are New York time | Matches the spend files |
 | Gold holds a hashed key and a masked address, never a full e-mail | The dashboard does not need it |
@@ -65,40 +71,46 @@ step is to compact the small webhook files by month; the tables stay the same.
 | Service | Why this one |
 |---|---|
 | API Gateway (HTTP API) + Lambda | Webhooks are rare and bursty: pay per call, nothing to keep running |
+| SQS intake queues | One per source, so a failure in one never blocks the other, and no event depends on our code being up |
 | SQS delay queue | The delay the brief points to, plus retries and a dead-letter queue |
 | S3 | Cheap storage every other service reads; raw events are kept for rebuilding |
 | DynamoDB | A conditional write is the simplest safe "send once" lock |
 | Glue (PySpark) | Serverless Spark; the same code runs on a laptop for testing. Replaces dbt, which the brief rules out |
-| Athena + Glue Data Catalog | A serverless warehouse with no idle cost. Redshift Serverless is the step up if query volume grows |
-| Step Functions + EventBridge Scheduler | Retries, a visual history as proof of 7 days, and a time zone aware schedule |
+| Redshift Serverless | The warehouse DEA requires. No compute charge while nobody queries it. Starts at 4 RPU, the smallest size |
+| Step Functions + EventBridge Scheduler | Retries, a visual history as proof of the 3 days, and a time zone aware schedule |
 | ECS Express Mode + Streamlit | The brief asks for Streamlit; Express Mode gives it an HTTPS address |
 | SNS, CloudWatch, Secrets Manager | E-mails, alarms, and no key in code |
 
 ## 7. Security
-Signatures are checked on both webhooks (HMAC-SHA256) and the Close organization id must match. With no
-signing key set, requests are refused unless `ALLOW_UNSIGNED=true` is chosen on purpose. Buckets are private and encrypted, each function has
-its own role, and the dashboard has a password. A signature is accepted for 4 days, because a sender may retry an
-event for up to 72 hours after an outage; a replayed event overwrites itself and cannot send a second alert. The Wistia token lives only in Secrets Manager. The lake holds personal
+DEA gives no webhook signing keys, so senders are not verified by signature. Anyone who learned a URL could send fake events, so the
+URLs are shared only with the SMEs. Every event must have the expected shape, and a Close event the right organization id;
+the rest is set aside in `raw/rejected/`. Buckets are private and encrypted, each function has its own role, the warehouse password is
+generated by AWS, and the dashboard has a password. The Wistia token lives only in Secrets Manager. The lake holds personal
 data (names, e-mails, phone numbers in raw Calendly events, IP addresses): `cleanup.sh` deletes all of it.
 
 ## 8. Cost (estimate, not measured)
-Two short Glue runs a day with 2 workers cost roughly $0.10 to $0.20. Lambda, SQS, DynamoDB, Athena and S3 stay in cents.
-The dashboard is the largest part: a small container and a load balancer, roughly $1 to $2 a day while it is on.
+Two short Glue runs a day with 2 workers cost roughly $0.10 to $0.20. Lambda, SQS, DynamoDB and S3 stay in cents.
+Redshift at 4 RPU costs $1.50 per hour of use (us-east-1), counted per second with at least 60 seconds each time. A daily load and a few
+dashboard visits should stay under $1 a day; a dashboard open all day costs more, so its results are cached for 15 minutes.
+The dashboard container and load balancer add roughly $1 to $2 a day while they are on.
 
 ## 9. Differences from the brief
 
 | Brief | This design |
 |---|---|
-| Wistia with "token-based Basic Auth" | Bearer token. Wistia's current documentation lists Bearer as the supported way |
+| 7 consecutive days, approval by the named SMEs | 3 consecutive days and one approver, as DEA's current requirements say |
+| Wistia with "token-based Basic Auth" | Bearer token. Wistia's current documentation lists Bearer as the supported way, and DEA accepts both |
 | Visitor-level data | Built from the events of the two videos. The visitors endpoint covers the whole account and cannot be filtered by video |
 | Heatmap of cost per booking by channel **and campaign** | By channel and week, plus bookings per campaign, because spend has no campaign |
 
 ## 10. SME approval
-The brief requires formal approval before implementation. Nothing has been deployed.
 
 | SME | Decision | Date | Comments |
 |---|---|---|---|
-| Ninad | | | |
-| Azmat | | | |
-| Kareem | | | |
-| Avirup | | | |
+| Bansari Modi | Approved | 24 December 2026, in the DEA design review tool | Asked why Lambda rather than Glue Python Shell, and why Step Functions rather than Glue Workflow |
+
+**Lambda, not Glue Python Shell.** The pulls are short API calls that last seconds to minutes. Lambda bills by the millisecond, and the webhooks need
+it anyway, so there is one way to write and deploy small functions.
+
+**Step Functions, not Glue Workflow.** The run mixes Lambdas and Glue jobs, and the Wistia backfill loops until it is done. A Glue
+Workflow starts Glue jobs and crawlers only. EventBridge Scheduler also handles New York time, including daylight saving.

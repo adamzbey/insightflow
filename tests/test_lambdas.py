@@ -19,16 +19,17 @@ def close_body(world, action="created", lead="lead_ABC", ev="ev_1"):
     return body
 
 
-def send(body):
-    return webhook_receiver.handler(simulate.close_request(body), None)["statusCode"]
+def send(*bodies):
+    """Returns the ids of the messages that go back to the queue."""
+    return [f["itemIdentifier"] for f in webhook_receiver.close_handler(simulate.intake_event(*bodies), None)["batchItemFailures"]]
 
 
 # ---------------------------------------------------------------- receiver
 def test_lead_is_saved_under_the_name_the_brief_asks_for(aws, world):
     body = close_body(world)
-    assert send(body) == 200
+    assert send(body) == []
     assert "source/crm/crm_event_lead_ABC.json" in keys(aws)
-    assert send(body) == 200                                    # Close retries: same objects, no copies
+    assert send(body) == []                                    # Close retries: same objects, no copies
     assert len(keys(aws)) == 2
 
 
@@ -39,40 +40,35 @@ def test_update_does_not_overwrite_the_created_file(aws, world):
     assert "source/crm/updates/crm_event_lead_ABC_ev_2.json" in keys(aws)
 
 
-def test_bad_senders_are_refused_and_nothing_is_stored(aws, world):
-    tampered = simulate.close_request(close_body(world))
-    tampered["body"] = tampered["body"].replace("Ada", "Eve")
-    unsigned = {**simulate.close_request(close_body(world)), "headers": {}}
-    old = simulate.close_request(close_body(world))
-    old["headers"]["Close-Sig-Timestamp"] = "1000"
-    bad_calendly = simulate.calendly_request(world.calendly[0])
-    bad_calendly["headers"]["Calendly-Webhook-Signature"] = "t=1,v1=00"
-    for req in (tampered, unsigned, old, bad_calendly):
-        assert webhook_receiver.handler(req, None)["statusCode"] == 401
+def test_events_that_can_never_work_are_kept_apart_and_not_retried(aws, world):
     other_org = close_body(world)
     other_org["event"]["organization_id"] = "orga_other"
-    assert send(other_org) == 403
-    assert send(close_body(world, lead="../../gold/x")) == 400
-    assert not [k for k in keys(aws) if "gold" in k or k.startswith("source")]
+    assert send(other_org, close_body(world, lead="../../gold/x"), "not json", "[1]", {"event": None}) == []
+    assert not [k for k in keys(aws) if not k.startswith("raw/rejected/close/")]
+    reasons = [common.get_json(k)["reason"] for k in keys(aws)]
+    assert reasons == ["unknown Close organization", "missing or malformed id", "body is not JSON", "body is not a JSON object", "unknown Close organization"]
 
 
-@pytest.mark.parametrize("hours, status", [(71, 200), (100, 401), (-1, 401)])
-def test_late_retry_is_kept_but_older_or_future_signatures_are_refused(aws, world, monkeypatch, hours, status):
-    req = simulate.close_request(close_body(world))
-    now = simulate.time.time()
-    monkeypatch.setattr(webhook_receiver.time, "time", lambda: now + hours * 3600)
-    monkeypatch.setattr(common, "_secret", {"at": now + 1e9, "value": simulate.SECRETS})
-    assert webhook_receiver.handler(req, None)["statusCode"] == status
+def test_when_s3_fails_only_that_message_returns_to_its_queue(aws, world, monkeypatch):
+    working = common.put_json
+
+    def broken(key, obj):
+        if "ev_bad" in key:
+            raise OSError("S3 is down")
+        working(key, obj)
+    monkeypatch.setattr(common, "put_json", broken)
+    good, bad = close_body(world, lead="lead_1", ev="ev_good"), close_body(world, lead="lead_2", ev="ev_bad")
+    assert send(good, bad) == ["m1"]
+    monkeypatch.setattr(common, "put_json", working)
+    assert send(bad) == []                                      # the replay from the dead-letter queue
+    assert "source/crm/crm_event_lead_2.json" in keys(aws)
 
 
-def test_missing_key_fails_closed_unless_allowed(aws, world, monkeypatch):
-    monkeypatch.setitem(simulate.SECRETS, "close_signature_key", "")
-    aws_secret = simulate.boto3.client("secretsmanager")
-    aws_secret.put_secret_value(SecretId="sim-secret", SecretString=json.dumps(simulate.SECRETS))
-    req = {"rawPath": "/crm", "headers": {}, "body": json.dumps(close_body(world))}
-    assert webhook_receiver.handler(req, None)["statusCode"] == 401
-    monkeypatch.setattr(webhook_receiver, "ALLOW_UNSIGNED", True)
-    assert webhook_receiver.handler(req, None)["statusCode"] == 200
+def test_booking_is_saved_once_even_when_replayed(aws, world):
+    for _ in range(2):
+        assert webhook_receiver.calendly_handler(simulate.intake_event(world.calendly[0]), None) == {"batchItemFailures": []}
+    (key,) = keys(aws)
+    assert key.startswith("raw/calendly_events/dt=") and common.get_json(key)["body"] == world.calendly[0]
 
 
 # ---------------------------------------------------------------- enricher

@@ -4,5 +4,5 @@ SELECT CASE WHEN best_percent_viewed < 0.25 THEN '1: under 25%' WHEN best_percen
        count(*) AS viewers,
        round(100.0 * count(lead_created_at) / count(*), 1) AS pct_became_lead,
        round(100.0 * count(first_booked_at) / count(*), 1) AS pct_booked
-FROM mart_lead_journey WHERE best_percent_viewed IS NOT NULL
+FROM gold.mart_lead_journey WHERE best_percent_viewed IS NOT NULL
 GROUP BY 1 ORDER BY 1

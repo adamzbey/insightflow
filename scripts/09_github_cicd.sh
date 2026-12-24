@@ -21,4 +21,5 @@ aws iam create-role --role-name $ROLE --assume-role-policy-document file:///tmp/
 aws iam attach-role-policy --role-name $ROLE --policy-arn arn:aws:iam::aws:policy/AdministratorAccess
 echo "== In GitHub: Settings > Secrets and variables > Actions"
 echo "   secret   AWS_DEPLOY_ROLE_ARN = arn:aws:iam::$ACCOUNT:role/$ROLE"
+echo "   secret   ALERT_EMAIL         = the address for lead and pipeline alerts"
 echo "   variable AWS_REGION          = $AWS_REGION"
