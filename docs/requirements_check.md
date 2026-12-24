@@ -27,6 +27,6 @@
 | 1.6 Meetings per employee per week | Built | SQL 06; Meeting load |
 | Combined CRM + Wistia + Calendly report | Built | SQL 08, 09; Leads and journey |
 | Streamlit dashboard | Built | `dashboard/app.py` |
-| CI/CD with GitHub | Built, **not yet run on GitHub** | `.github/workflows/` |
+| CI/CD with GitHub | CI passes on GitHub; deploy is **after approval** | `.github/workflows/`; the deploy job skips itself until the AWS role is added |
 | Files named and documented | Built | README, this folder |
 | Short video or presentation | Partly | Architecture review deck is ready. A results walkthrough needs live screenshots |
