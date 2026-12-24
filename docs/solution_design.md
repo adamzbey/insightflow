@@ -5,6 +5,9 @@ One place to see what ad spend turns into: video views, CRM leads and booked cal
 for each new lead that already names its owner.
 
 ## 2. Architecture
+> 2026-12-24: DEA's current requirements (review tool, version 7) need a Redshift or Synapse warehouse, a 3-day run and no
+> signature check. The diagram shows that design. The draft code still uses Athena and is being moved to Redshift Serverless.
+
 ![architecture](images/architecture.png)
 
 **Real time.** Close and Calendly post to API Gateway. A Lambda checks the signature, stores the event in S3 and answers.
