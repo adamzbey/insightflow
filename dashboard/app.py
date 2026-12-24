@@ -279,5 +279,8 @@ else:
     t[0].metric("Days in a row with a successful run", streak)
     t[1].metric("Rows set aside in the last run", f"{r.quarantined.iloc[0]:,}")
     t[2].metric("Bookings loaded", f"{r.bookings.iloc[0]:,}")
-    table(r[["process_date", "finished_at", "leads", "bookings", "video_events", "spend_rows", "quarantined"]], process_date="Day", finished_at="Finished (UTC)",
-          leads="Leads", bookings="Bookings", video_events="Video sessions", spend_rows="Spend rows", quarantined="Rows set aside")
+    newest = pd.to_datetime(r.newest_spend_date.iloc[0], errors="coerce")
+    if pd.isna(newest) or (pd.to_datetime(r.process_date.iloc[0]) - newest).days > 2:
+        st.warning(f"Ad spend is behind: the newest day is {'none' if pd.isna(newest) else newest.date()}. Cost per booking stops at that day.")
+    table(r[["process_date", "finished_at", "leads", "bookings", "video_events", "spend_rows", "newest_spend_date", "quarantined"]], process_date="Day", finished_at="Finished (UTC)",
+          leads="Leads", bookings="Bookings", video_events="Video sessions", spend_rows="Spend rows", newest_spend_date="Spend up to", quarantined="Rows set aside")

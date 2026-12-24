@@ -341,6 +341,21 @@ Resources:
           InputTransformer:
             InputPathsMap: { status: $.detail.status, run: $.detail.executionArn }
             InputTemplate: '"InsightFlow daily run <status>. Run: <run>. Yesterday''s tables are still in place. Fix the cause and start the state machine again; re-runs never double-count."'
+  NoRunAlarm:                           # a failed run e-mails by itself; this catches a run that never started
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: No successful daily run in the last 27 hours. Expected right after the first deploy; it clears after the first run.
+      Namespace: AWS/States
+      MetricName: ExecutionsSucceeded
+      Dimensions: [{ Name: StateMachineArn, Value: !Ref Pipeline }]
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 27
+      DatapointsToAlarm: 27
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref OpsTopic]
   DeadLetterAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:

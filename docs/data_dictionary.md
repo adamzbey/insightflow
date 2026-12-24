@@ -21,6 +21,9 @@
 | `dim_lead` | lead | `person_key` (SHA-256 of e-mail), `display_name`, `email_masked`, `lead_owner` (last known), `funnel`, `status_label`, `channel` (from funnel name), `created_at` |
 | `dim_media` | video | `name`, `channel` (from title), `duration`, latest lifetime stats |
 | `dim_employee` | Calendly host | `employee_name` |
+| `dim_channel` | channel | `channel_name`, `is_paid` |
+| `dim_date` | calendar day | `year`, `month`, `week_start` (Monday), `weekday`, `is_weekend` |
+| `fact_meeting` | meeting and host | `employee_id`, `meeting_date`, `week_start`, `is_canceled` |
 | `fact_booking` | Calendly invitee | `channel`, `is_campaign`, `utm_*`, `booking_date`, `booking_hour`, `booking_weekday` (New York time), `meeting_start`, `is_canceled`, `is_reschedule` |
 | `fact_ad_spend` | day and channel | `spend` in USD; the newest file wins |
 | `fact_media_engagement` | viewing session | `visitor_key`, `person_key`, `percent_viewed` (0 to 1), `channel` (from the page's `utm_source`, else the video) |
@@ -29,7 +32,7 @@
 | `mart_channel_daily` | day and channel | `spend`, `bookings`, `canceled`, `leads`, `video_sessions`, `video_viewers`, `in_cpb_window` |
 | `mart_meeting_load_weekly` | employee and week | `meetings` (not canceled, by meeting date) |
 | `mart_lead_journey` | person known by e-mail | first view, best % watched, lead created, owner, first booking, `hours_lead_to_booking` |
-| `ops_pipeline_run` | successful daily run | row counts, rows set aside |
+| `ops_pipeline_run` | successful daily run | row counts, rows set aside, `newest_spend_date` |
 
 Channel values: `facebook_paid_ads`, `youtube_paid_ads`, `tiktok_paid_ads`, `other`.
 

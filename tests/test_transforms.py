@@ -84,6 +84,16 @@ def test_group_meeting_counts_once_for_the_host(built):
     assert built["mart_meeting_load_weekly"].meetings.tolist() == [3]     # b, c and the group call; a was canceled
 
 
+def test_shared_dimensions_cover_every_fact(built):
+    dates, channels = set(built["dim_date"].date), set(built["dim_channel"].channel)
+    for table, col in (("fact_booking", "booking_date"), ("fact_ad_spend", "spend_date"), ("fact_media_engagement", "view_date"), ("fact_meeting", "meeting_date")):
+        assert set(built[table][col]) <= dates
+        if "channel" in built[table]:
+            assert set(built[table].channel) <= channels
+    assert set(built["fact_meeting"].employee_id) <= set(built["dim_employee"].employee_id)
+    assert len(dates) == (max(dates) - min(dates)).days + 1
+
+
 def test_repeated_video_events_count_once(built):
     assert built["fact_media_engagement"].event_key.tolist() == ["k1"]
     assert built["fact_media_engagement"].channel[0] == "facebook_paid_ads"
@@ -113,7 +123,7 @@ def test_gold_never_holds_plain_emails(built):
 def test_empty_lake_builds_empty_tables(spark, cfg, tmp_path):
     from run_local import run
     _, _, counts = run(spark, str(tmp_path / "none"), str(tmp_path / "out"), cfg)
-    assert counts["mart_channel_daily"] == 0 and counts["fact_booking"] == 0
+    assert counts["mart_channel_daily"] == 0 and counts["dim_date"] == 0 and counts["fact_booking"] == 0
 
 
 def test_publish_creates_then_moves_the_table():

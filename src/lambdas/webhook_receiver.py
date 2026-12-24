@@ -16,7 +16,11 @@ from datetime import datetime, timezone
 import common
 
 ALLOW_UNSIGNED = os.environ.get("ALLOW_UNSIGNED", "false").lower() == "true"
-MAX_AGE_SECONDS = 300
+# Close retries a failed delivery for up to 72 hours, and its documentation does not say whether a retry is signed
+# again. A short window could throw away real events after an outage. Accepting an old signature is safe here: the
+# body cannot be changed, and a repeated event overwrites the same objects and never sends a second alert.
+MAX_AGE_SECONDS = 4 * 86400
+MAX_AHEAD_SECONDS = 300
 SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,200}$")
 
 
@@ -53,14 +57,14 @@ def _check_signature(name, key_bytes, timestamp, signed, received):
             return False
         raise Rejected(401, f"{name} signing key is not configured")
     try:
-        age = abs(time.time() - int(timestamp))
+        age = time.time() - int(timestamp)
     except (TypeError, ValueError):
         raise Rejected(401, "missing or malformed signature") from None
     expected = hmac.new(key_bytes, signed, hashlib.sha256).hexdigest()
     if not hmac.compare_digest(expected, received or ""):
         raise Rejected(401, "bad signature")
-    if age > MAX_AGE_SECONDS:
-        raise Rejected(401, "signature too old")
+    if age > MAX_AGE_SECONDS or age < -MAX_AHEAD_SECONDS:
+        raise Rejected(401, "signature time is out of range")
     return True
 
 

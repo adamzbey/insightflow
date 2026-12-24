@@ -56,11 +56,13 @@ def test_bad_senders_are_refused_and_nothing_is_stored(aws, world):
     assert not [k for k in keys(aws) if "gold" in k or k.startswith("source")]
 
 
-def test_expired_signature_is_refused(aws, world, monkeypatch):
+@pytest.mark.parametrize("hours, status", [(71, 200), (100, 401), (-1, 401)])
+def test_late_retry_is_kept_but_older_or_future_signatures_are_refused(aws, world, monkeypatch, hours, status):
     req = simulate.close_request(close_body(world))
     now = simulate.time.time()
-    monkeypatch.setattr(webhook_receiver.time, "time", lambda: now + 3600)
-    assert webhook_receiver.handler(req, None)["statusCode"] == 401
+    monkeypatch.setattr(webhook_receiver.time, "time", lambda: now + hours * 3600)
+    monkeypatch.setattr(common, "_secret", {"at": now + 1e9, "value": simulate.SECRETS})
+    assert webhook_receiver.handler(req, None)["statusCode"] == status
 
 
 def test_missing_key_fails_closed_unless_allowed(aws, world, monkeypatch):

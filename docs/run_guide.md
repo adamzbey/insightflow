@@ -18,7 +18,7 @@ Everything runs in **AWS CloudShell** (us-east-1), signed in to your account. Wa
    - If the SMEs cannot share the keys, run `ALLOW_UNSIGNED=true bash 03_deploy.sh`. The Close organization id is still checked, but anyone who learns the URL could then send fake events.
    - Set `ALLOW_UNSIGNED=true` every time you run step 3 in that case; without it the script goes back to refusing.
 6. **Test the lead path.** `bash 04_test_webhook.sh`, then remove the test lead with the command it prints.
-7. **First run.** `bash 05_run_pipeline.sh`, about 10 minutes. After this it runs daily at 07:30 New York time.
+7. **First run.** An alarm "no successful daily run" is expected before this step and clears after it. `bash 05_run_pipeline.sh`, about 10 minutes. After this it runs daily at 07:30 New York time.
 8. **Metrics.** `bash 06_query_metrics.sh` writes `results/*.csv`. Check for personal data before committing results.
 9. **Dashboard.** `bash 07_deploy_dashboard.sh`.
 10. **Each day:** `bash 08_check_7_days.sh`. Screenshot the seventh day.

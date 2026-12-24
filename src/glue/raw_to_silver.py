@@ -25,6 +25,6 @@ good = sum(v[2] for k, v in written.items() if k != "dq_quarantine")
 pct = 100 * bad / max(1, good + bad)
 print(f"quarantined {bad} of {good + bad} rows ({pct:.2f}%)")
 if pct > cfg["max_quarantine_pct"]:
-    raise SystemExit(f"DQ gate: {pct:.1f}% of rows are bad, the limit is {cfg['max_quarantine_pct']}%. Nothing was published.")
+    raise RuntimeError(f"DQ gate: {pct:.1f}% of rows are bad, the limit is {cfg['max_quarantine_pct']}%. Nothing was published.")
 if_lake.publish(glue, a["database"], written)
 if_lake.drop_old_runs(s3, a["bucket"], "silver", written)

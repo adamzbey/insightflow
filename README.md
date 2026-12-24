@@ -24,7 +24,7 @@ real-time alert to the sales team for every new lead and a Streamlit dashboard. 
 | `local/` | Run everything on a laptop: simulator and local pipeline |
 | `tests/` | pytest: Lambdas, business rules, and the whole path end to end |
 | `.github/workflows/` | CI (tests, lint, template check, image build) and CD (deploy to AWS) |
-| `docs/` | Solution design, data dictionary, requirements check, run guide |
+| `docs/` | Solution design, data dictionary, requirements check, run guide, deployment-day checklist, design review text |
 
 ## Run it on a laptop (Python 3.11 to 3.13, Java 17 or 21)
 

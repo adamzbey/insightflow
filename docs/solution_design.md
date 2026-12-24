@@ -27,6 +27,8 @@ The brief says spend lands at 06:00 EST, which is 07:00 on New York clocks in su
 | Slack is down | The claim is released and the message is retried; after 8 tries it goes to the dead-letter queue and raises an alarm |
 | Owner updates arrive out of order | The current file only moves forward in time; every version is kept in history |
 | The Wistia backfill is too long for one Lambda call | Progress is saved per day; Step Functions calls again until it is finished |
+| The daily run never starts | An alarm fires when there was no successful run for 27 hours |
+| The spend file is late | The run continues, the next one picks the file up, and the Pipeline health page warns after 2 days |
 | A daily run fails | Each step retries. If it still fails, an e-mail goes out and yesterday's tables stay in place |
 | Someone starts the run again | Silver and gold are rebuilt from raw every time, so nothing is double-counted |
 | Bad rows | Set aside in `dq_quarantine` with a reason. Over 5% bad rows stops the run before anything is published |
@@ -36,6 +38,12 @@ The brief says spend lands at 06:00 EST, which is 07:00 on New York clocks in su
 
 The raw layer follows the model in the brief: Wistia (media stats, visitors, engagements), Close (leads), Calendly
 (events, marketing spend), joined on e-mail. Details are in the [data dictionary](data_dictionary.md).
+
+**History.** `dim_lead` keeps the latest values (SCD type 1); `fact_lead_owner_change` keeps every owner change, and raw keeps every event.
+Bookings and leads start on the day the webhooks are created: webhooks do not deliver the past.
+
+**Growth.** Each run rebuilds silver and gold from raw, which is simple and cannot drift. If it ever becomes slow, the first
+step is to compact the small webhook files by month; the tables stay the same.
 
 ## 5. Business rules worth agreeing on
 
@@ -64,9 +72,10 @@ The raw layer follows the model in the brief: Wistia (media stats, visitors, eng
 | SNS, CloudWatch, Secrets Manager | E-mails, alarms, and no key in code |
 
 ## 7. Security
-Signatures are checked on both webhooks (HMAC-SHA256, 5-minute window) and the Close organization id must match. With no
+Signatures are checked on both webhooks (HMAC-SHA256) and the Close organization id must match. With no
 signing key set, requests are refused unless `ALLOW_UNSIGNED=true` is chosen on purpose. Buckets are private and encrypted, each function has
-its own role, and the dashboard has a password. The Wistia token lives only in Secrets Manager. The lake holds personal
+its own role, and the dashboard has a password. A signature is accepted for 4 days, because a sender may retry an
+event for up to 72 hours after an outage; a replayed event overwrites itself and cannot send a second alert. The Wistia token lives only in Secrets Manager. The lake holds personal
 data (names, e-mails, phone numbers in raw Calendly events, IP addresses): `cleanup.sh` deletes all of it.
 
 ## 8. Cost (estimate, not measured)

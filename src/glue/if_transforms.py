@@ -80,7 +80,7 @@ BY_DATE = "media_id string, snapshot_date string, date string, load_count bigint
 EVENTS = """event_key string, visitor_key string, received_at string, media_id string, media_name string, percent_viewed double,
  embed_url string, email string, ip string, org string, country string, region string, city string"""
 RUNS = """run_id string, process_date string, finished_at string, leads bigint, bookings bigint, video_events bigint,
- spend_rows bigint, quarantined bigint"""
+ spend_rows bigint, quarantined bigint, newest_spend_date string"""
 SPEND = "date string, channel string, spend double, file_date string"
 
 
@@ -225,7 +225,24 @@ def build_gold(spark, s: dict, cfg: dict) -> dict:
         .select("lead_id", "event_id", "event_at", "previous_owner", F.col("lead_owner").alias("new_owner"))
 
     hosts = s["calendly_meeting_host"]
+    g["fact_meeting"] = hosts.withColumn("local_ts", local("meeting_start")).select(
+        "meeting_id", "employee_id", "meeting_start", F.to_date("local_ts").alias("meeting_date"),
+        F.to_date(F.date_trunc("week", "local_ts")).alias("week_start"), "is_canceled")
     g["dim_employee"] = hosts.groupBy("employee_id").agg(F.max_by("employee_name", "meeting_start").alias("employee_name"))
+
+    # ---- shared dimensions: the same channel and calendar for every fact
+    names = [(c, c.split("_")[0].title().replace("Youtube", "YouTube").replace("Tiktok", "TikTok"), True)
+             for c in cfg["calendly_event_type_channels"].values()] + [(OTHER, "Other", False)]
+    g["dim_channel"] = spark.createDataFrame(names, "channel string, channel_name string, is_paid boolean")
+    used = None
+    for table, col in (("fact_booking", "booking_date"), ("fact_ad_spend", "spend_date"), ("fact_media_engagement", "view_date"),
+                       ("fact_media_daily", "stat_date"), ("fact_meeting", "meeting_date"), ("dim_lead", "created_date")):
+        one = g[table].select(F.col(col).alias("date"))
+        used = one if used is None else used.unionByName(one)
+    span = used.agg(F.min("date").alias("lo"), F.max("date").alias("hi")).filter("lo is not null")
+    g["dim_date"] = span.select(F.explode(F.sequence("lo", "hi")).alias("date")).select(
+        "date", F.year("date").alias("year"), F.month("date").alias("month"), F.to_date(F.date_trunc("week", "date")).alias("week_start"),
+        F.date_format("date", "EEEE").alias("weekday"), F.dayofweek("date").isin(1, 7).alias("is_weekend"))
 
     # ---- dashboard tables
     # A reschedule is the same call moved, so it is not counted as a new booking. Cancellations are counted and shown.
@@ -245,7 +262,7 @@ def build_gold(spark, s: dict, cfg: dict) -> dict:
         "in_cpb_window", F.coalesce(F.col("date").between(F.col("lo"), F.col("hi")), F.lit(False))) \
         .select("date", "channel", "spend", "in_cpb_window", *zero)
 
-    weeks = hosts.filter("not is_canceled").withColumn("week_start", F.to_date(F.date_trunc("week", local("meeting_start"))))
+    weeks = g["fact_meeting"].filter("not is_canceled")
     g["mart_meeting_load_weekly"] = weeks.groupBy("employee_id", "week_start").agg(F.count("*").alias("meetings")) \
         .join(g["dim_employee"], "employee_id").select("employee_id", "employee_name", "week_start", "meetings")
 

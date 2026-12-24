@@ -38,7 +38,8 @@ def run(spark, lake, out, cfg):
     save("gold", gold)
     now = datetime.now(timezone.utc).isoformat()
     log = spark.createDataFrame([("local", now[:10], now, counts["dim_lead"], counts["fact_booking"], counts["fact_media_engagement"],
-                                  counts["fact_ad_spend"], counts["dq_quarantine"])], t.RUNS)
+                                  counts["fact_ad_spend"], counts["dq_quarantine"],
+                                  str(silver["marketing_spend"].agg({"spend_date": "max"}).first()[0] or ""))], t.RUNS)
     save("gold", {"ops_pipeline_run": log})
     return silver, gold, counts
 
