@@ -6,7 +6,7 @@ for each new lead that already names its owner.
 
 ## 2. Architecture
 > 2026-12-24: DEA's current requirements (review tool, version 7) need a Redshift or Synapse warehouse, a 3-day run and no
-> signature check. The diagram shows that design. The draft code still uses Athena and is being moved to Redshift Serverless.
+> signature check. The diagram shows that design. The draft code does not match it yet: it still uses Athena and has no intake queue in front of the webhook Lambda.
 
 ![architecture](images/architecture.png)
 
