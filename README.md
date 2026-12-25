@@ -46,7 +46,7 @@ bash 01_setup.sh            # code bucket + one secret with the token and passwo
 bash 02_check_wistia.sh     # one call per Wistia endpoint: are the token and field names right?
 bash 03_deploy.sh           # the stack and warehouse tables; prints the two webhook URLs for the SMEs
 bash 04_test_webhook.sh     # one test lead through the live API
-bash 05_run_pipeline.sh     # first full run, then daily at 07:30 New York time
+bash 05_run_pipeline.sh     # first full run, then daily at 07:00 New York time
 bash 06_query_metrics.sh    # every metric query -> results/*.csv
 bash 07_deploy_dashboard.sh # Streamlit on ECS, prints the address
 bash 08_check_run_days.sh   # evidence for the 3 consecutive days, and the dead-letter queues

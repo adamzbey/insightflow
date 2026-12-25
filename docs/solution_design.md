@@ -16,10 +16,10 @@ writes `source/crm/crm_event_{lead_id}.json`. That file sends a message to a sec
 the CRM has time to assign an owner. The enricher Lambda then reads the owner file, merges on `lead_id`, writes
 `target/crm/{lead_id}.json` and alerts Slack and/or e-mail. The queue lets many leads run side by side.
 
-**Daily batch, 07:30 New York time.** Step Functions pulls Wistia and ad spend, then runs two Glue jobs: raw to silver
+**Daily batch, 07:00 New York time.** Step Functions pulls Wistia and ad spend, then runs two Glue jobs: raw to silver
 (clean, check, remove repeats) and silver to gold (star schema and dashboard tables). The second job loads gold into
 Redshift Serverless in one transaction, and Streamlit reads it from there.
-The brief says spend lands at 06:00 EST, which is 07:00 on New York clocks in summer; 07:30 is after both.
+The spend file for the day before lands at 10:00 UTC, which is 05:00 or 06:00 in New York; a late file is picked up by the next run.
 
 ## 3. Reliable, idempotent, recoverable
 

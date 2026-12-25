@@ -16,7 +16,7 @@ Everything runs in **AWS CloudShell** (us-east-1), signed in to your account. Th
 
    Share the URLs only with them: no signing keys are given, so anyone with a URL could send events.
 5. **Test the lead path.** `bash 04_test_webhook.sh`, then remove the test lead with the command it prints.
-6. **First run.** An alarm "no successful daily run" is expected before this step and clears after it. `bash 05_run_pipeline.sh`, about 10 minutes. After this it runs daily at 07:30 New York time.
+6. **First run.** An alarm "no successful daily run" is expected before this step and clears after it. `bash 05_run_pipeline.sh`, about 10 minutes. After this it runs daily at 07:00 New York time.
 7. **Metrics.** `bash 06_query_metrics.sh` writes `results/*.csv`. Check for personal data before committing results.
 8. **Dashboard.** `bash 07_deploy_dashboard.sh`.
 9. **Each day:** `bash 08_check_run_days.sh`. Screenshot the third day.

@@ -12,7 +12,7 @@ Parameters:
   SecretArn:         { Type: String, Description: Secret made by scripts/01_setup.sh with the tokens }
   LeadDelaySeconds:  { Type: Number, Default: 600, MinValue: 0, MaxValue: 900, Description: Wait for the CRM to assign an owner }
   WarehouseRpus:     { Type: Number, Default: 4, AllowedValues: [4, 8, 16], Description: Redshift Serverless size. 4 is the smallest; it is billed only while queries run }
-  ScheduleCron:      { Type: String, Default: "cron(30 7 * * ? *)", Description: "New York time. Spend lands 06:00 EST, which is 07:00 in summer" }
+  ScheduleCron:      { Type: String, Default: "cron(0 7 * * ? *)", Description: "New York time. The spend file lands at 10:00 UTC, 05:00 or 06:00 in New York" }
   DashboardImageUri: { Type: String, Default: "", Description: ECR image of the dashboard; blank on the first deploy }
 
 Conditions:
