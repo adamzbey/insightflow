@@ -93,7 +93,8 @@ lo, hi = (day if window.empty else window)["date"].agg(["min", "max"])
 picked = st.sidebar.date_input("Dates", (lo.date(), hi.date()), min_value=day["date"].min().date(), max_value=day["date"].max().date(),
                                help="Opens on the days that have both bookings and ad spend")
 d0, d1 = (pd.Timestamp(picked[0]), pd.Timestamp(picked[1])) if len(picked) == 2 else (lo, hi)
-channels = st.sidebar.multiselect("Channels", list(COLORS)[:3], default=list(COLORS)[:3])
+channels = st.sidebar.multiselect("Channels", list(COLORS), default=list(COLORS),
+                                  help="Other: leads and video views that name no ad channel")
 st.sidebar.caption("Times are New York time. Rescheduled calls count once.")
 if not runs.empty:
     st.sidebar.caption(f"Last run: {runs.finished_at.max():%d %b %Y %H:%M} UTC")
@@ -105,10 +106,11 @@ if st.sidebar.button("Refresh data"):
 
 d = day[day.date.between(d0, d1) & day.channel.isin(channels)]
 b = bookings[bookings.is_campaign & ~bookings.is_reschedule & bookings.booking_date.between(d0, d1) & bookings.channel.isin(channels)]
-costed = d if window.empty else d[d.in_cpb_window]        # no booking yet: show the spend, and "n/a" for its cost
+# Until one day has both bookings and spend, show the totals with "n/a" as the cost: older spend did not buy new bookings.
+costed = d[(d.channel != "Other") & (d.in_cpb_window | window.empty)]
 cost = costed.groupby("channel", as_index=False).agg(spend=("spend", "sum"), bookings=("bookings", "sum"), leads=("leads", "sum"))
-cost["cpb"] = (cost.spend / cost.bookings).where(cost.bookings > 0)
-TOTAL_CPB = cost.spend.sum() / cost.bookings.sum() if cost.bookings.sum() else float("nan")
+cost["cpb"] = (cost.spend / cost.bookings).where((cost.bookings > 0) & (not window.empty))
+TOTAL_CPB = cost.spend.sum() / cost.bookings.sum() if cost.bookings.sum() and not window.empty else float("nan")
 
 
 def cost_tiles():
@@ -177,7 +179,7 @@ elif page == "Channel attribution":
     show(by_channel(px.bar, camp, x="size", y="utm_campaign", orientation="h", text_auto=True, title="Bookings by UTM campaign",
                     labels={"size": "bookings", "utm_campaign": ""}), right, yaxis_categoryorder="total ascending")
     wk = costed.assign(week=costed.date.dt.to_period("W").dt.start_time.dt.strftime("%d %b")).groupby(["channel", "week"], sort=False)[["spend", "bookings"]].sum()
-    grid = (wk.spend / wk.bookings.where(wk.bookings > 0)).unstack()
+    grid = (wk.spend / wk.bookings.where((wk.bookings > 0) & (not window.empty))).unstack()
     show(px.imshow(grid, color_continuous_scale=BLUES, text_auto=".0f", aspect="auto", title="Cost per booking by channel and week (USD)",
                    labels={"x": "week starting", "y": "", "color": "USD"}))
     st.caption("Ad spend arrives per channel, not per campaign, so a cost per campaign would be a guess. The heatmap uses weeks instead.")

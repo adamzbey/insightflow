@@ -60,7 +60,7 @@ step is to compact the small webhook files by month; the tables stay the same.
 | A reschedule is not a new booking; a cancellation still counts as a booking and is shown | The ad already paid for that call once |
 | Cost per booking uses only days that have both spend and bookings | Spend files reach back before the webhook existed. Counting those days would inflate the cost |
 | Cost is shown per channel, not per UTM campaign | Spend is delivered per channel. Splitting it over campaigns would be a guess |
-| With no bookings yet, cost per booking shows "n/a" and spend is still shown | Zero would read as free, and dividing by zero has no answer |
+| Until a day has both spend and bookings, cost per booking shows "n/a" and spend is still shown | Zero would read as free, and spend from before the webhook did not buy the new bookings |
 | People are joined on e-mail, and the match rate is reported per source | Most video viewers are anonymous. The channel and day view counts everyone; the person view only those with an e-mail |
 | Meeting load covers all Calendly meetings, not only campaigns | The aim is to spot overload, and all meetings count for that |
 | Days and hours are New York time | Matches the spend files |
