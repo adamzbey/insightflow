@@ -140,3 +140,12 @@ def test_paid_channel_without_bookings_keeps_its_spend(spark, cfg, tmp_path):
     silver, _ = t.build_silver(spark, lake, cfg)
     (row,) = t.build_gold(spark, silver, cfg)["mart_channel_daily"].collect()
     assert (float(row.spend), row.bookings, row.in_cpb_window) == (50.0, 0, True)
+
+
+def test_canceling_an_old_booking_does_not_stretch_the_cost_window(spark, cfg, tmp_path):
+    lake = str(tmp_path)
+    write(lake, "raw/calendly_events/dt=2026-12-20/x.json", calendly("x", "invitee.canceled", "2026-12-20T17:00:00Z"))      # booked on the 9th
+    write(lake, "raw/spend/a.json", *[{"date": f"2026-12-{d}", "channel": "facebook_paid_ads", "spend": 50.0, "file_date": "2026-12-20"} for d in ("09", "19", "20")])
+    silver, _ = t.build_silver(spark, lake, cfg)
+    rows = t.build_gold(spark, silver, cfg)["mart_channel_daily"].filter("spend is not null and in_cpb_window").collect()
+    assert [r.date for r in rows] == [date(2026, 12, 20)]

@@ -118,6 +118,7 @@ def build_silver(spark, lake: str, cfg: dict):
         "missing booking id": F.col("booking_id").isNull(), "missing or bad booking time": F.col("booked_at").isNull(),
         "missing event type": F.col("event_type_id").isNull(), "missing meeting time": F.col("meeting_start").isNull()})
     bad.append(b)
+    cal = cal.withColumn("first_event_at", F.min("event_at").over(Window.partitionBy("booking_id")))
     # "canceled" is final for an invitee, so it wins even when it arrives before "created"
     cal = latest(cal, ["booking_id"], F.desc("is_canceled"), F.desc("event_at"))
     out["calendly_booking"] = cal.drop("hosts")
@@ -256,9 +257,10 @@ def build_gold(spark, s: dict, cfg: dict) -> dict:
     zero = ["bookings", "canceled", "leads", "video_sessions", "video_viewers"]
     # Spend files reach back before the webhook existed, and today's bookings have no spend yet. Cost per booking
     # is only fair on days that have both, so those days are flagged.
-    # The first booking of any kind shows when the webhook went live: a paid channel with no bookings since then has
-    # spend and zero bookings, and its cost per booking is shown as "n/a".
-    limits = g["fact_booking"].agg(F.min("booking_date").alias("lo")).crossJoin(spend.agg(F.max("date").alias("hi")))
+    # The first event of any kind shows when the webhook went live. The booking date cannot show it, because a booking made
+    # weeks earlier arrives when it is canceled. A paid channel with no bookings since then has spend and zero bookings,
+    # and its cost per booking is shown as "n/a".
+    limits = s["calendly_booking"].agg(F.to_date(F.min(local("first_event_at"))).alias("lo")).crossJoin(spend.agg(F.max("date").alias("hi")))
     g["mart_channel_daily"] = spend.join(days, ["date", "channel"], "full").join(leads, ["date", "channel"], "full") \
         .join(views, ["date", "channel"], "full").fillna(0, zero).crossJoin(F.broadcast(limits)).withColumn(
         "in_cpb_window", F.coalesce(F.col("date").between(F.col("lo"), F.col("hi")), F.lit(False))) \
