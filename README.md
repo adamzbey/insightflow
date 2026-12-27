@@ -7,7 +7,9 @@ real-time alert to the sales team for every new lead and a Streamlit dashboard. 
 ![architecture](docs/images/architecture.png)
 
 **Status:** the [architecture and data model](docs/deliverables/InsightFlow_Architecture_and_Data_Model_Review.pdf) were approved by
-Bansari Modi (DEA) on 24 December 2026. The code follows that design and is tested locally on simulated data. Not deployed to AWS yet.
+Bansari Modi (DEA) on 24 December 2026. The pipeline has been live on AWS
+since that day and ran successfully 3 days in a row, 25 to 27 December 2026. On 26 December a real failure was caused on purpose and recovered
+without losing the lead ([timeline](docs/recovery_test.md)). DEA's review of the results is open.
 
 ## What's in the repo
 
