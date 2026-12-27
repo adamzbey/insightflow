@@ -123,7 +123,7 @@ def cost_tiles():
 def daily_lines(where=st):
     per = b.groupby(["booking_date", "channel"]).size().unstack(fill_value=0).reindex(pd.date_range(d0, d1), fill_value=0)
     per = per.rename_axis("date").reset_index().melt("date", var_name="channel", value_name="bookings")
-    show(by_channel(px.line, per, x="date", y="bookings", title="Bookings per day"), where, hovermode="x unified")
+    show(by_channel(px.line, per, x="date", y="bookings", markers=True, title="Bookings per day"), where, hovermode="x unified")
     return per
 
 
@@ -177,7 +177,7 @@ elif page == "Channel attribution":
     cost_bar(left)
     camp = b.groupby(["utm_campaign", "channel"], as_index=False).size().sort_values("size")
     show(by_channel(px.bar, camp, x="size", y="utm_campaign", orientation="h", text_auto=True, title="Bookings by UTM campaign",
-                    labels={"size": "bookings", "utm_campaign": ""}), right, yaxis_categoryorder="total ascending")
+                    labels={"size": "bookings", "utm_campaign": ""}), right, yaxis_type="category", yaxis_categoryorder="total ascending")   # campaign ids are names, not numbers
     wk = costed.assign(week=costed.date.dt.to_period("W").dt.start_time.dt.strftime("%d %b")).groupby(["channel", "week"], sort=False)[["spend", "bookings"]].sum()
     grid = (wk.spend / wk.bookings.where((wk.bookings > 0) & (not window.empty))).unstack()
     show(px.imshow(grid, color_continuous_scale=BLUES, text_auto=".0f", aspect="auto", title="Cost per booking by channel and week (USD)",
@@ -212,7 +212,7 @@ elif page == "Meeting load":
     t[1].metric("Most meetings (one employee)", f"{e.total.max():,}")
     t[2].metric("Fewest meetings (one employee)", f"{e.total.min():,}")
     show(px.bar(e.sort_values("avg"), x="avg", y="employee_name", orientation="h", text_auto=".1f", title=f"Average meetings per week, over {weeks} weeks",
-                labels={"avg": "meetings per week", "employee_name": ""}, color_discrete_sequence=["#257de0"]))
+                labels={"avg": "meetings per week", "employee_name": ""}, color_discrete_sequence=["#257de0"]), height=max(450, 24 * len(e) + 100), yaxis_dtick=1)
     who = st.selectbox("Weekly trend for", e.sort_values("total", ascending=False).employee_name)
     show(px.line(m[m.employee_name == who].sort_values("week_start"), x="week_start", y="meetings", markers=True, title=f"{who}: meetings per week",
                  color_discrete_sequence=["#257de0"]), yaxis_rangemode="tozero")
@@ -254,11 +254,15 @@ elif page == "Leads and journey":
     t[3].metric("Median time to book", "n/a" if pd.isna(wait) else f"{wait:.1f} h")
     left, right = st.columns(2)
     w = j[j.best_percent_viewed.notna()]
-    w = w.assign(watched=pd.cut(w.best_percent_viewed, [-.01, .25, .5, .75, 1], labels=["Under 25%", "25-50%", "50-75%", "Over 75%"]))
-    w = w.groupby("watched", observed=False).agg(lead=("lead_created_at", lambda s: s.notna().mean()), call=("first_booked_at", lambda s: s.notna().mean())).reset_index()
-    w = w.rename(columns={"lead": "Became a lead", "call": "Booked a call"}).melt("watched", var_name="outcome", value_name="share")
-    show(px.bar(w, x="watched", y="share", color="outcome", barmode="group", text_auto=".0%", title="Do people who watch more go further?",
-                labels={"watched": "most of the video watched", "share": ""}, color_discrete_sequence=["#257de0", "#f47230"]), left, yaxis_tickformat=".0%")
+    if w.empty:
+        left.markdown("**Do people who watch more go further?**")
+        left.info("Not measurable yet: no video viewer in this selection left an email address, so views cannot be linked to leads or bookings.")
+    else:
+        w = w.assign(watched=pd.cut(w.best_percent_viewed, [-.01, .25, .5, .75, 1], labels=["Under 25%", "25-50%", "50-75%", "Over 75%"]))
+        w = w.groupby("watched", observed=False).agg(lead=("lead_created_at", lambda s: s.notna().mean()), call=("first_booked_at", lambda s: s.notna().mean())).reset_index()
+        w = w.rename(columns={"lead": "Became a lead", "call": "Booked a call"}).melt("watched", var_name="outcome", value_name="share")
+        show(px.bar(w, x="watched", y="share", color="outcome", barmode="group", text_auto=".0%", title="Do people who watch more go further?",
+                    labels={"watched": "most of the video watched", "share": ""}, color_discrete_sequence=["#257de0", "#f47230"]), left, yaxis_tickformat=".0%")
     o = lead.groupby("lead_owner", as_index=False).agg(leads=("lead_id", "count"), booked=("first_booked_at", "count"))
     o = o.rename(columns={"leads": "Leads", "booked": "Booked"}).melt("lead_owner", var_name="what", value_name="count")
     show(px.bar(o, x="lead_owner", y="count", color="what", barmode="group", text_auto=True, title="Leads and bookings per owner",
