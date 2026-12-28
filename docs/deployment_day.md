@@ -26,5 +26,5 @@ The design is approved. The commands are in the [run guide](run_guide.md).
   4. Set `BUCKET` back to the value you noted, run `bash replay_dead_letters.sh close`, and check that the file is in S3 and the alert arrives
   5. Remove the test lead. Real leads that came in meanwhile are replayed too, so none is lost
 - [x] On day 3, take screenshots: Step Functions history, an alert, every dashboard page, script 08
-- [ ] Submit the results walkthrough (a video is optional)
-- [ ] After DEA accepts, run `cleanup.sh`
+- [x] Submit the results walkthrough (a video is optional)
+- [x] After DEA accepts, run `cleanup.sh`
